@@ -121,9 +121,52 @@ struct RelayState {
 
     func initialize(from fresh: FreshCheckpoint) throws {
         try database.transaction {
-            try primaryIndex.replace(with: fresh.inventory)
-            try recordSuccessfulIntake(checkpoint: fresh.historyID, at: Self.timestamp())
+            try installFreshCheckpoint(fresh, at: Self.timestamp())
         }
+    }
+
+    func recover(from fresh: FreshCheckpoint, gap: String, expiredCheckpoint: String) throws -> Int {
+        try database.transaction {
+            let retirementTime = Self.timestamp()
+            let count = try retirePendingUpdates(
+                gap: gap, expiredCheckpoint: expiredCheckpoint, freshCheckpoint: fresh.historyID, at: retirementTime
+            )
+            try installFreshCheckpoint(fresh, at: retirementTime)
+            return count
+        }
+    }
+
+    private func retirePendingUpdates(
+        gap: String, expiredCheckpoint: String, freshCheckpoint: String, at timestamp: String
+    ) throws -> Int {
+        // Add the audit table on first use, including when recovering a pre-existing database.
+        try database.execute("""
+            CREATE TABLE IF NOT EXISTS retired_pending_updates (
+                primary_id TEXT NOT NULL,
+                unread INTEGER NOT NULL CHECK (unread IN (0, 1)),
+                queued_at TEXT NOT NULL,
+                history_gap TEXT NOT NULL,
+                expired_checkpoint TEXT NOT NULL,
+                fresh_checkpoint TEXT NOT NULL,
+                retired_at TEXT NOT NULL
+            );
+            """)
+        try database.run("""
+            INSERT INTO retired_pending_updates (
+                primary_id, unread, queued_at, history_gap, expired_checkpoint, fresh_checkpoint, retired_at
+            )
+            SELECT primary_id, unread, queued_at, ?, ?, ?, ? FROM pending_updates
+            """, [gap, expiredCheckpoint, freshCheckpoint, timestamp])
+        let count = try database.query("SELECT changes()") { $0.text(0).flatMap(Int.init) }.first ?? nil
+        guard let count else { throw RelayFailure("Could not count retired Pending updates.") }
+        try database.execute("DELETE FROM pending_updates")
+        return count
+    }
+
+    private func installFreshCheckpoint(_ fresh: FreshCheckpoint, at timestamp: String) throws {
+        try primaryIndex.replace(with: fresh.inventory)
+        try recordSuccessfulIntake(checkpoint: fresh.historyID, at: timestamp)
+        try database.execute("UPDATE relay_state SET history_gap = NULL WHERE singleton = 1")
     }
 
     func commit(_ batch: PrimaryHistoryBatch, deliveries: [String: GmailMessageMetadata]) throws {

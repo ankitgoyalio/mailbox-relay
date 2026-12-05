@@ -51,6 +51,6 @@ enum HistoryIntake {
     }
 
     private static func historyGapError() -> RelayFailure {
-        RelayFailure("History gap. Primary intake is paused. Run status to inspect the checkpoint and Pending updates.")
+        RelayFailure("History gap. Primary intake is paused. Run recovery-report to review Pending updates and read-status mismatches.")
     }
 }
