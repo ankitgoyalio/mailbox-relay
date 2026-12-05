@@ -52,6 +52,9 @@ sudo install -o root -g wheel -m 0755 .build/mailbox-relay-keychain /Library/Mai
 sudo install -o root -g wheel -m 0644 Deployment/relay.example.json /Library/MailboxRelay/relay.json
 sudo install -d -o _mailboxrelay -g _mailboxrelay -m 0700 /var/db/mailbox-relay
 sudo install -d -o root -g _mailboxrelay -m 0750 /var/log/mailbox-relay
+sudo touch /var/log/mailbox-relay/validation.jsonl /var/log/mailbox-relay/validation.err
+sudo chown _mailboxrelay:_mailboxrelay /var/log/mailbox-relay/validation.jsonl /var/log/mailbox-relay/validation.err
+sudo chmod 0600 /var/log/mailbox-relay/validation.jsonl /var/log/mailbox-relay/validation.err
 sudo install -d -o root -g wheel -m 0700 /var/db/mailbox-relay-evidence
 codesign --verify --strict /Library/MailboxRelay/mailbox-relay
 ```

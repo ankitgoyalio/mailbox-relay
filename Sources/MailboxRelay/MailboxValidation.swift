@@ -135,7 +135,6 @@ struct MailboxValidation {
         )
         return (match, match.paired ? primary?.id : nil)
     }
-
 }
 
 func printEvidence(_ evidence: some Encodable) throws {

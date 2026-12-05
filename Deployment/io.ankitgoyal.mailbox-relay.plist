@@ -13,6 +13,8 @@
     </array>
     <key>UserName</key>
     <string>_mailboxrelay</string>
+    <key>GroupName</key>
+    <string>_mailboxrelay</string>
     <key>KeepAlive</key>
     <dict>
         <key>SuccessfulExit</key>
