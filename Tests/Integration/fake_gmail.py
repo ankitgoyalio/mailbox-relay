@@ -46,7 +46,11 @@ def fake_gmail(respond):
             for name, value in (response.headers or {}).items():
                 self.send_header(name, value)
             self.end_headers()
-            self.wfile.write(payload)
+            try:
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError):
+                # A test can terminate the CLI while it awaits a response.
+                pass
 
         do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = reply
 

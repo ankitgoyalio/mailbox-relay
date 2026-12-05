@@ -36,10 +36,14 @@ def write_configuration(path, configuration):
     return path
 
 
-def run_relay(config_path, *arguments, cwd=None):
+def relay_command(config_path, *arguments):
     executable = Path(os.environ.get("MAILBOX_RELAY_BIN", ".build/debug/mailbox-relay")).absolute()
+    return [executable, "--config", config_path, *arguments]
+
+
+def run_relay(config_path, *arguments, cwd=None):
     return subprocess.run(
-        [executable, "--config", config_path, *arguments],
+        relay_command(config_path, *arguments),
         cwd=cwd,
         capture_output=True,
         text=True,

@@ -27,6 +27,31 @@ Pairing uses a single bracketed Message-ID with case preserved. The preview
 counts obsolete forms and IDs outside the supported Gmail search syntax as
 unusable. It reads mailbox metadata and leaves the relay queue untouched.
 
+## Poll Primary mailbox history
+
+```sh
+.build/debug/mailbox-relay --config /path/to/relay.json poll
+.build/debug/mailbox-relay --config /path/to/relay.json status
+```
+
+The first poll captures a fresh checkpoint before inventorying the Primary
+mailbox. Subsequent polls read all history pages and record the latest read or
+unread transition for each affected message. Initial delivery and preview
+mismatches leave the queue untouched. Polling uses Gmail reads only.
+
+By default the relay stores state beside the configuration in
+`relay.json.sqlite3`. Set `statePath` to choose a different file. Relative paths
+are resolved from the configuration directory. The database is tied to the two
+mailbox identities and the Gmail environment, including the origin for fixtures.
+Keep the database and its adjacent lock file in the same location while runs can
+overlap.
+
+`status` reads local state without contacting Gmail. It shows the last completed
+poll, its checkpoint, and the Pending updates by Primary Gmail message ID. A
+failed poll leaves the previous checkpoint and queue available for a retry.
+If Gmail reports that the checkpoint has expired, the relay records a History gap
+and pauses intake while preserving the existing Pending updates.
+
 ## Integration tests
 
 Run the CLI integration tests with Python 3.10 or newer from the repository root.

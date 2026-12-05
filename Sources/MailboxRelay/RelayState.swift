@@ -1,0 +1,245 @@
+import Darwin
+import Foundation
+
+struct StateBinding {
+    let primaryEmail: String
+    let secondaryEmail: String
+    let service: String
+
+    init(configuration: RelayConfiguration) {
+        primaryEmail = configuration.primaryEmail.lowercased()
+        secondaryEmail = configuration.secondaryEmail.lowercased()
+        service = configuration.fixture.map {
+            "fixture:\($0.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")))"
+        } ?? "live"
+    }
+}
+
+struct RelayProgress {
+    let checkpoint: String?
+    let lastSuccessfulRun: String?
+    let historyGap: String?
+
+    static let empty = Self(checkpoint: nil, lastSuccessfulRun: nil, historyGap: nil)
+}
+
+struct PendingUpdate {
+    let primaryID: String
+    let isUnread: Bool
+    let queuedAt: String
+}
+
+struct RelayStatus {
+    let progress: RelayProgress
+    let pending: [PendingUpdate]
+
+    func printReport() {
+        let health = if progress.historyGap != nil { "History gap" }
+            else if progress.checkpoint != nil { "Ready" }
+            else { "Awaiting first poll" }
+        print("Health: \(health)")
+        print("Checkpoint: \(progress.checkpoint ?? "none")")
+        print("Last successful run: \(progress.lastSuccessfulRun ?? "none")")
+        print("Pending updates: \(pending.count)")
+        if let historyGap = progress.historyGap {
+            print("History gap detected: \(historyGap)")
+        }
+        for update in pending {
+            print("\(update.primaryID)\t\(update.isUnread ? "unread" : "read")")
+        }
+    }
+}
+
+struct RelayState {
+    private let database: SQLiteDatabase
+    let primaryIndex: PrimaryIdentityIndex
+
+    private init(database: SQLiteDatabase) {
+        self.database = database
+        primaryIndex = PrimaryIdentityIndex(database: database)
+    }
+
+    static func withExclusiveAccess<Value>(
+        configuration: RelayConfiguration, configPath: String,
+        operation: (Self) async throws -> Value
+    ) async throws -> Value {
+        let file = stateURL(configuration: configuration, configPath: configPath)
+        let lock = try openPrivateFile(file.path + ".lock")
+        defer { close(lock) }
+        while flock(lock, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw RelayFailure("Could not lock relay state.") }
+        }
+
+        // Keep the lock across HTTP requests and independent SQLite transactions.
+        close(try openPrivateFile(file.path))
+        let state = try Self(database: SQLiteDatabase(path: file.path))
+        try state.database.execute("PRAGMA foreign_keys = ON")
+        let binding = StateBinding(configuration: configuration)
+        try state.database.transaction {
+            if try state.schemaVersion() == "0" {
+                try state.createSchema(binding: binding)
+            }
+            try state.checkBinding(binding)
+        }
+        return try await operation(state)
+    }
+
+    static func readStatus(configuration: RelayConfiguration, configPath: String) throws -> RelayStatus {
+        let file = stateURL(configuration: configuration, configPath: configPath)
+        let empty = RelayStatus(progress: .empty, pending: [])
+        guard FileManager.default.fileExists(atPath: file.path) else { return empty }
+        let state = try Self(database: SQLiteDatabase(path: file.path, readOnly: true))
+        return try state.database.transaction {
+            guard try state.schemaVersion() != "0" else { return empty }
+            try state.checkBinding(StateBinding(configuration: configuration))
+            return try state.status()
+        }
+    }
+
+    func progress() throws -> RelayProgress {
+        let rows = try database.query(
+            "SELECT checkpoint, last_successful_run, history_gap FROM relay_state WHERE singleton = 1"
+        ) { row in
+            RelayProgress(checkpoint: row.text(0), lastSuccessfulRun: row.text(1), historyGap: row.text(2))
+        }
+        guard let progress = rows.first else { throw RelayFailure("Relay state is missing its checkpoint record.") }
+        return progress
+    }
+
+    func pendingUpdates() throws -> [PendingUpdate] {
+        try database.query("SELECT primary_id, unread, queued_at FROM pending_updates ORDER BY primary_id") { row in
+            guard let primaryID = row.text(0), let unread = row.text(1), let queuedAt = row.text(2) else {
+                throw RelayFailure("Relay state contains an invalid Pending update.")
+            }
+            return PendingUpdate(primaryID: primaryID, isUnread: unread == "1", queuedAt: queuedAt)
+        }
+    }
+
+    func status() throws -> RelayStatus {
+        try RelayStatus(progress: progress(), pending: pendingUpdates())
+    }
+
+    func initialize(from fresh: FreshCheckpoint) throws {
+        try database.transaction {
+            try primaryIndex.replace(with: fresh.inventory)
+            try recordSuccessfulIntake(checkpoint: fresh.historyID, at: Self.timestamp())
+        }
+    }
+
+    func commit(_ batch: PrimaryHistoryBatch, deliveries: [String: GmailMessageMetadata]) throws {
+        let timestamp = Self.timestamp()
+        try database.transaction {
+            for change in batch.changes {
+                switch change {
+                case .delivered(let id):
+                    if let message = deliveries[id] {
+                        try primaryIndex.upsert(message)
+                    } else {
+                        try removePrimaryMessage(id)
+                    }
+                case .deleted(let id):
+                    try removePrimaryMessage(id)
+                case .readStatus(let id, let isUnread):
+                    guard try primaryIndex.contains(gmailID: id) else { continue }
+                    try database.run("""
+                        INSERT INTO pending_updates (primary_id, unread, queued_at) VALUES (?, ?, ?)
+                        ON CONFLICT (primary_id) DO UPDATE SET unread = excluded.unread, queued_at = excluded.queued_at
+                        """, [id, isUnread ? "1" : "0", timestamp])
+                }
+            }
+            try recordSuccessfulIntake(checkpoint: batch.checkpoint, at: timestamp)
+        }
+    }
+
+    func latchHistoryGap() throws {
+        try database.run(
+            "UPDATE relay_state SET history_gap = COALESCE(history_gap, ?) WHERE singleton = 1",
+            [Self.timestamp()]
+        )
+    }
+
+    private func removePrimaryMessage(_ id: String) throws {
+        try database.run("DELETE FROM pending_updates WHERE primary_id = ?", [id])
+        try primaryIndex.remove(gmailID: id)
+    }
+
+    private func recordSuccessfulIntake(checkpoint: String, at timestamp: String) throws {
+        try database.run(
+            "UPDATE relay_state SET checkpoint = ?, last_successful_run = ? WHERE singleton = 1",
+            [checkpoint, timestamp]
+        )
+    }
+
+    private static func timestamp() -> String {
+        Date().formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+    }
+
+    private static func stateURL(configuration: RelayConfiguration, configPath: String) -> URL {
+        let config = URL(fileURLWithPath: configPath).standardizedFileURL.resolvingSymlinksInPath()
+        let file = if let path = configuration.statePath {
+            URL(fileURLWithPath: path, relativeTo: config.deletingLastPathComponent()).absoluteURL
+        } else {
+            config.appendingPathExtension("sqlite3")
+        }
+        // Resolve the parent even when the database has not been created yet.
+        let standardized = file.standardizedFileURL
+        return standardized.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(standardized.lastPathComponent).resolvingSymlinksInPath()
+    }
+
+    private static func openPrivateFile(_ path: String) throws -> Int32 {
+        let descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, S_IRUSR | S_IWUSR)
+        guard descriptor >= 0 else {
+            throw RelayFailure("Could not open relay state files. Check the state path and permissions.")
+        }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else {
+            close(descriptor)
+            throw RelayFailure("Relay state requires regular files without hard links.")
+        }
+        return descriptor
+    }
+
+    private func schemaVersion() throws -> String? {
+        try database.query("PRAGMA user_version") { $0.text(0) }.first ?? nil
+    }
+
+    private func createSchema(binding: StateBinding) throws {
+        guard try database.query("SELECT name FROM sqlite_schema LIMIT 1", decode: { $0.text(0) }).isEmpty else {
+            throw RelayFailure("The state path already contains an unrelated SQLite database.")
+        }
+        try primaryIndex.create()
+        try database.execute("""
+            CREATE TABLE relay_state (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                primary_email TEXT NOT NULL,
+                secondary_email TEXT NOT NULL,
+                service TEXT NOT NULL,
+                checkpoint TEXT,
+                last_successful_run TEXT,
+                history_gap TEXT
+            );
+            CREATE TABLE pending_updates (
+                primary_id TEXT PRIMARY KEY REFERENCES primary_identities(gmail_id),
+                unread INTEGER NOT NULL CHECK (unread IN (0, 1)),
+                queued_at TEXT NOT NULL
+            ) WITHOUT ROWID;
+            PRAGMA user_version = 1;
+            """)
+        try database.run("""
+            INSERT INTO relay_state (singleton, primary_email, secondary_email, service) VALUES (1, ?, ?, ?)
+            """, [binding.primaryEmail, binding.secondaryEmail, binding.service])
+    }
+
+    private func checkBinding(_ binding: StateBinding) throws {
+        guard try schemaVersion() == "1" else {
+            throw RelayFailure("Unsupported relay SQLite schema version.")
+        }
+        let matching = try database.query("""
+            SELECT 1 FROM relay_state WHERE singleton = 1 AND primary_email = ? AND secondary_email = ? AND service = ?
+            """, [binding.primaryEmail, binding.secondaryEmail, binding.service]) { _ in true }
+        guard !matching.isEmpty else {
+            throw RelayFailure("Relay state belongs to a different mailbox pair or Gmail environment.")
+        }
+    }
+}

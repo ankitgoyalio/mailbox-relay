@@ -94,6 +94,7 @@ struct RelayConfiguration: Decodable, Sendable {
     let primaryEmail: String
     let secondaryEmail: String
     let fixture: FixtureConfiguration?
+    let statePath: String?
 
     func email(for role: MailboxRole) -> String {
         switch role {
@@ -116,7 +117,7 @@ struct RelayConfiguration: Decodable, Sendable {
         } catch let failure as RelayFailure {
             throw failure
         } catch {
-            throw RelayFailure("Invalid configuration. Check primaryEmail, secondaryEmail, and the fixture grant fields.")
+            throw RelayFailure("Invalid configuration. Check primaryEmail, secondaryEmail, statePath, and the fixture grant fields.")
         }
 
         for role in MailboxRole.allCases {
@@ -131,6 +132,9 @@ struct RelayConfiguration: Decodable, Sendable {
             throw RelayFailure("Configure distinct email addresses for the Primary mailbox and Secondary mailbox.")
         }
 
+        if let path = configuration.statePath, path.isEmpty || path.utf8.contains(0) {
+            throw RelayFailure("Configure a valid relay statePath.")
+        }
         return configuration
     }
 }

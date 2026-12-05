@@ -1,6 +1,6 @@
 import Foundation
 
-let usage = "Usage: mailbox-relay --config PATH <verify-auth|preview>"
+let usage = "Usage: mailbox-relay --config PATH <verify-auth|preview|poll|status>"
 
 do {
     var arguments = Array(CommandLine.arguments.dropFirst())
@@ -15,16 +15,26 @@ do {
     let path = arguments[option + 1]
     arguments.removeSubrange(option...(option + 1))
     guard arguments.count == 1, let command = arguments.first,
-          ["verify-auth", "preview"].contains(command) else {
+          ["verify-auth", "preview", "poll", "status"].contains(command) else {
         throw RelayFailure(usage)
     }
 
     let configuration = try RelayConfiguration.load(from: path)
-    let mailboxes = try await GmailAccess.verify(configuration: configuration)
-    if command == "preview" {
-        let report = try await PreviewReport.build(using: mailboxes)
-        report.printReport()
-    } else {
+    switch command {
+    case "status":
+        try RelayState.readStatus(configuration: configuration, configPath: path).printReport()
+    case "poll":
+        try await RelayState.withExclusiveAccess(configuration: configuration, configPath: path) { state in
+            try await HistoryIntake.poll(state: state) {
+                try await GmailAccess.verify(configuration: configuration)
+            }
+            try state.status().printReport()
+        }
+    case "preview":
+        let mailboxes = try await GmailAccess.verify(configuration: configuration)
+        try await PreviewReport.build(using: mailboxes).printReport()
+    default:
+        _ = try await GmailAccess.verify(configuration: configuration)
         print("Verified Primary mailbox (\(configuration.primaryEmail)).")
         print("Verified Secondary mailbox (\(configuration.secondaryEmail)).")
     }
