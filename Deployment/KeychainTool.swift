@@ -5,8 +5,6 @@ import Security
 // Build separately from the relay. This executable must not be on either item's ACL.
 @main
 enum KeychainTool {
-    private static let roles = ["primary", "secondary"]
-
     private enum Failure: Error {
         case usage, input, probe
     }
@@ -21,7 +19,7 @@ enum KeychainTool {
         do {
             let arguments = Array(CommandLine.arguments.dropFirst())
             switch arguments.first {
-            case "enroll" where arguments.count == 2 && roles.contains(arguments[1]) &&
+            case "enroll" where arguments.count == 2 && KeychainProbe.accounts.contains(arguments[1]) &&
                 getuid() == 0 && geteuid() == 0:
                 try enroll(account: arguments[1])
             case "probe" where arguments.count == 1 && getuid() != 0 && getuid() == geteuid():
@@ -94,7 +92,7 @@ enum KeychainTool {
         let deployment = try DeploymentStamp.capture()
         let keychain = try SystemKeychain.openWithoutInteraction()
         var results: [String: OSStatus] = [:]
-        for role in roles {
+        for role in KeychainProbe.accounts {
             do {
                 _ = try SystemKeychain.read(account: role, in: keychain)
                 results[role] = errSecSuccess
@@ -115,21 +113,10 @@ enum KeychainTool {
         let output = try diagnostic.fileHandleForReading.readToEnd() ?? Data()
         process.waitUntilExit()
         let identityDenied = process.terminationStatus == 1 && String(decoding: output, as: UTF8.self) ==
-            "Live credentials require the dedicated relay service identity. System Keychain lookup was not attempted.\n"
-        let directDenied = results.values.allSatisfy { $0 == errSecAuthFailed || $0 == errSecInteractionNotAllowed }
-
-        struct Evidence: Encodable {
-            let schemaVersion = 2
-            let environment = "live"
-            let observedAt = Date()
-            let deployment: DeploymentStamp
-            let uid = getuid()
-            let keychainStatus: [String: OSStatus]
-            let trustedRelayDeniedBeforeLookup: Bool
-            let passed: Bool
-        }
-        let evidence = Evidence(deployment: deployment, keychainStatus: results, trustedRelayDeniedBeforeLookup: identityDenied,
-                                passed: directDenied && identityDenied)
+            SystemKeychain.identityDenied + "\n"
+        let evidence = KeychainProbe(
+            deployment: deployment, uid: getuid(), keychainStatus: results, trustedRelayDeniedBeforeLookup: identityDenied
+        )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]

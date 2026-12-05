@@ -23,11 +23,12 @@ their Message-ID headers. It prints both mismatch directions by Gmail message ID
 and summarizes skipped pairs. Archived messages are eligible. Messages in Spam
 and Trash count toward uniqueness and are excluded from mismatch rows.
 
-Pairing uses a single bracketed Message-ID with case preserved. The preview
-counts obsolete forms and IDs outside the supported Gmail search syntax as
-unusable. It reads mailbox metadata and leaves the relay queue untouched.
+Pairing uses a single bracketed Message-ID with case preserved. For valid
+modern Message-IDs that cannot be safely searched, the relay scans Secondary
+mailbox metadata and verifies the actual headers. The preview counts obsolete
+forms as unusable and leaves the relay queue untouched.
 
-## Poll Primary mailbox history with a fixture
+## Poll Primary mailbox history
 
 ```sh
 .build/debug/mailbox-relay --config /path/to/relay.json poll
@@ -37,8 +38,18 @@ unusable. It reads mailbox metadata and leaves the relay queue untouched.
 The first poll captures a fresh checkpoint before inventorying the Primary
 mailbox. Subsequent polls read all history pages and record the latest read or
 unread transition for each affected message. Initial delivery and preview
-mismatches leave the queue untouched. Polling uses Gmail reads only. Live intake
-runs through the system LaunchDaemon after [activation](deployment-validation.md#approve-live-sync).
+mismatches leave the queue untouched. Polling uses Gmail reads only.
+
+Before live activation, run `poll` as the dedicated service user with the
+installed relay and its enrolled System Keychain grants.
+
+```fish
+sudo -u _mailboxrelay /Library/MailboxRelay/mailbox-relay --config /Library/MailboxRelay/relay.json poll
+```
+
+[Activation](deployment-validation.md#approve-live-sync) establishes a fresh
+checkpoint and clears the pre-activation queue. After activation, live intake
+runs through the system LaunchDaemon.
 
 By default the relay stores state beside the configuration in
 `relay.json.sqlite3`. Set `statePath` to choose a different file. Relative paths
@@ -51,6 +62,7 @@ overlap.
 the last successful run, its checkpoint, and the Pending updates by Primary
 Gmail message ID. A failed poll leaves the previous checkpoint and queue
 available for a retry.
+Scheduled sync failures remain visible until the next successful scheduled run.
 If Gmail reports that the checkpoint has expired, the relay records a History gap
 and pauses intake while preserving the existing Pending updates.
 

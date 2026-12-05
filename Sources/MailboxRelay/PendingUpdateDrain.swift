@@ -1,17 +1,24 @@
 import Foundation
 
+struct PrimaryHistoryAdvanced: LocalizedError {
+    var errorDescription: String? {
+        "Primary mailbox history advanced during pairing. Pending updates will retry after fresh history intake."
+    }
+}
+
 enum FixtureApply {
     static func run(configuration: RelayConfiguration, configPath: String) async throws {
         guard let fixture = configuration.fixture else {
             throw RelayFailure("Apply requires a loopback Gmail fixture.")
         }
         try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
-            let status = try await SyncRun.run(state: state, at: fixture.now) {
+            try await SyncRun.run(state: state, at: fixture.now) {
                 try await GmailAccess.verify(configuration: configuration)
             } setSecondaryUnread: { mailboxes, messageID, isUnread in
                 try await mailboxes.secondary.setFixtureUnread(messageID: messageID, isUnread: isUnread)
             }
-            status.printReport()
+            try state.markSuccessfulRun(at: fixture.now ?? Date())
+            try state.status().printReport()
         }
     }
 }
@@ -22,13 +29,11 @@ enum SyncRun {
         authorize: () async throws -> VerifiedMailboxes,
         setSecondaryUnread: (VerifiedMailboxes, String, Bool) async throws -> Void,
         isolation: isolated (any Actor)? = #isolation
-    ) async throws -> RelayStatus {
+    ) async throws {
         let mailboxes = try await HistoryIntake.poll(state: state, at: date, markRunSuccessful: false, authorize: authorize)
         try await PendingUpdateDrain.run(state: state, mailboxes: mailboxes, now: { date ?? Date() }) { id, isUnread in
             try await setSecondaryUnread(mailboxes, id, isUnread)
         }
-        try state.markSuccessfulRun(at: date ?? Date())
-        return try state.status()
     }
 }
 
@@ -42,7 +47,7 @@ enum PendingUpdateDrain {
         isolation: isolated (any Actor)? = #isolation
     ) async throws {
         let progress = try state.progress()
-        guard progress.historyGap == nil, progress.checkpoint != nil else {
+        guard progress.historyGap == nil, let checkpoint = progress.checkpoint.flatMap(UInt64.init) else {
             throw RelayFailure("Pending updates require a current Primary mailbox checkpoint without a History gap.")
         }
 
@@ -51,9 +56,6 @@ enum PendingUpdateDrain {
             let pairing: MessagePairing?
             do {
                 pairing = try await pair(update, state: state, mailboxes: mailboxes)
-                if case .paired(let secondary) = pairing {
-                    try await setSecondaryUnread(secondary.id, update.isUnread)
-                }
             } catch {
                 firstFailure = firstFailure ?? error
                 continue
@@ -62,18 +64,41 @@ enum PendingUpdateDrain {
             switch pairing {
             case .none:
                 try state.complete(update, outcome: .skipped, reason: "Primary message is no longer available")
-            case .paired:
+            case .paired(let secondary):
+                let previouslyMissing = try state.counterpartWasMissing(for: update)
+                // Recheck after both mailbox lookups. Gmail has no atomic guard across accounts.
+                let profile: GmailProfile = try await mailboxes.primary.get("profile")
+                guard let current = UInt64(profile.historyId), current >= checkpoint else {
+                    throw RelayFailure("Could not confirm the current Primary mailbox history checkpoint before writing.")
+                }
+                guard current == checkpoint else { throw PrimaryHistoryAdvanced() }
+                if previouslyMissing, try lookupExpired(update, at: now()) {
+                    try state.complete(update, outcome: .unmatched)
+                    continue
+                }
+                do {
+                    try await setSecondaryUnread(secondary.id, update.isUnread)
+                } catch {
+                    firstFailure = firstFailure ?? error
+                    continue
+                }
                 try state.complete(update)
             case .skipped(.missingSecondary):
-                let queuedAt = try Date(update.queuedAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
-                if now().timeIntervalSince(queuedAt) >= 3_600 {
+                if try lookupExpired(update, at: now()) {
                     try state.complete(update, outcome: .unmatched)
+                } else {
+                    try state.recordMissingCounterpart(for: update)
                 }
             case .skipped(let reason):
                 try state.complete(update, outcome: .skipped, reason: reason.rawValue)
             }
         }
         if let firstFailure { throw firstFailure }
+    }
+
+    private static func lookupExpired(_ update: PendingUpdate, at date: Date) throws -> Bool {
+        let queuedAt = try Date(update.queuedAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+        return date.timeIntervalSince(queuedAt) >= 3_600
     }
 
     private static func pair(
@@ -84,7 +109,8 @@ enum PendingUpdateDrain {
     ) async throws -> MessagePairing? {
         guard let primary = try await mailboxes.primary.messageMetadata(id: update.primaryID) else { return nil }
         return try await MessagePairing.resolve(
-            primary: primary, primaryIDs: state.primaryIndex.gmailIDs(for:), secondary: mailboxes.secondary
+            primary: primary, primaryIDs: state.primaryIndex.gmailIDs(for:),
+            secondaryMatches: mailboxes.secondary.exactMatches(for:)
         )
     }
 }

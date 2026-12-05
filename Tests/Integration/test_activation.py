@@ -134,6 +134,86 @@ class ActivationTests(unittest.TestCase):
             self.assertEqual(other_requests, [])
             self.assertFalse(config.with_suffix(".json.sqlite3").exists())
 
+    def test_scheduled_failure_survives_status_until_the_next_success(self):
+        mailbox = ActivationMailbox()
+        with tempfile.TemporaryDirectory() as folder, fake_gmail(mailbox.respond) as (url, _):
+            configuration = fixture_configuration(url)
+            configuration["fixture"]["now"] = "2026-06-01T12:00:00Z"
+            config = write_configuration(Path(folder) / "relay.json", configuration)
+            evidence = self.mailbox_evidence(config)
+            self.run_successfully(config, "activate", "--approve", "--fixture-evidence", evidence)
+            mailbox.history[("100", None)] = Response(200, {"historyId": "100"})
+            self.assertIn("Last successful run: 2026-06-01T12:00:00", self.run_successfully(config, "sync"))
+
+            configuration["fixture"]["now"] = "2026-06-01T12:05:00Z"
+            write_configuration(config, configuration)
+            mailbox.history[("100", None)] = Response(503, {"error": "private mailbox details"})
+            self.assertNotEqual(run_relay(config, "sync").returncode, 0)
+            status = self.run_successfully(config, "status")
+            self.assertIn("Health: Failed", status)
+            self.assertIn("Scheduled sync failure: Primary mailbox Gmail request returned HTTP 503.", status)
+            self.assertIn("Last successful run: 2026-06-01T12:00:00", status)
+            self.assertNotIn("private mailbox details", status)
+
+            mailbox.history[("100", None)] = Response(200, {"historyId": "100"})
+            status = self.run_successfully(config, "sync")
+            self.assertIn("Health: Ready", status)
+            self.assertIn("Last successful run: 2026-06-01T12:05:00", status)
+            self.assertNotIn("Scheduled sync failure:", self.run_successfully(config, "status"))
+
+    def test_scheduled_sync_defers_intent_when_primary_changes_during_pair_lookup(self):
+        class ConcurrentChange(ActivationMailbox):
+            change = None
+
+            def respond(self, request):
+                if (self.change and urlsplit(request.path).path == MESSAGES_PATH
+                        and request.authorization == f"Bearer {SECONDARY_TOKEN}"):
+                    change, self.change = self.change, None
+                    self.current_history_id = "110"
+                    record = {"id": "110"}
+                    if change == "duplicate":
+                        self.messages[PRIMARY_TOKEN]["p-duplicate"] = message(
+                            "p-duplicate", "<existing@example.test>", "TRASH"
+                        )
+                        record["messagesAdded"] = [{"message": {"id": "p-duplicate"}}]
+                    else:
+                        record["labelsAdded"] = [label("p-existing", "UNREAD")]
+                    self.history[("105", None)] = Response(200, {"historyId": "110", "history": [record]})
+                return super().respond(request)
+
+        for change in ("duplicate", "superseding"):
+            with self.subTest(change=change):
+                mailbox = ConcurrentChange()
+                with tempfile.TemporaryDirectory() as folder, fake_gmail(mailbox.respond) as (url, requests):
+                    config = write_configuration(Path(folder) / "relay.json", fixture_configuration(url))
+                    evidence = self.mailbox_evidence(config)
+                    self.run_successfully(config, "activate", "--approve", "--fixture-evidence", evidence)
+                    mailbox.history[("100", None)] = Response(200, {
+                        "historyId": "105",
+                        "history": [{"id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]}],
+                    })
+                    mailbox.change = change
+                    deferred = run_relay(config, "sync")
+                    self.assertNotEqual(deferred.returncode, 0)
+                    self.assertIn("Primary mailbox history advanced", deferred.stderr)
+                    status = self.run_successfully(config, "status")
+                    self.assertIn("Scheduled sync failure: Primary mailbox history advanced", status)
+                    self.assertIn("Checkpoint: 105", status)
+                    self.assertIn("Pending updates: 1", status)
+                    self.assertIn("Last successful run: none", status)
+                    self.assertTrue(all(request.method == "GET" for request in requests))
+
+                    status = self.run_successfully(config, "sync")
+                    self.assertIn("Checkpoint: 110", status)
+                    self.assertIn("Pending updates: 0", status)
+                    self.assertIn("Health: Ready", status)
+                    writes = [json.loads(request.body) for request in requests if request.method == "POST"]
+                    if change == "duplicate":
+                        self.assertIn("Skipped updates: 1", status)
+                        self.assertEqual(writes, [])
+                    else:
+                        self.assertEqual(writes, [{"addLabelIds": ["UNREAD"]}])
+
     def test_scheduled_sync_waits_for_approved_gap_recovery(self):
         mailbox = ActivationMailbox()
         with tempfile.TemporaryDirectory() as folder, fake_gmail(mailbox.respond) as (url, requests):
@@ -150,9 +230,14 @@ class ActivationTests(unittest.TestCase):
                 "history": [{"id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]}],
             })
             self.assertIn("Pending updates: 1", self.run_successfully(config, "sync"))
+            mailbox.history[("105", None)] = Response(503, {})
+            self.assertNotEqual(run_relay(config, "sync").returncode, 0)
+            self.assertIn("Health: Failed", self.run_successfully(config, "status"))
             mailbox.history[("105", None)] = Response(404, {})
             self.assertIn("History gap", run_relay(config, "sync").stderr)
-            self.assertIn("Health: History gap", self.run_successfully(config, "status"))
+            status = self.run_successfully(config, "status")
+            self.assertIn("Health: History gap", status)
+            self.assertIn("Scheduled sync failure: Primary mailbox Gmail request returned HTTP 503.", status)
 
             mailbox.searches["existing@example.test"] = [["s-read"]]
             mailbox.history[("105", None)] = Response(200, {"historyId": "120"})
@@ -171,5 +256,6 @@ class ActivationTests(unittest.TestCase):
             self.assertIn("Activation: active", status)
             self.assertIn("Checkpoint: 124", status)
             self.assertIn("Pending updates: 0", status)
+            self.assertNotIn("Scheduled sync failure:", status)
             self.assertEqual([urlsplit(request.path).path for request in requests if request.method == "POST"],
                              [f"{MESSAGES_PATH}/s-unread/modify"])

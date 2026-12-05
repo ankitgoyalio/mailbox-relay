@@ -5,16 +5,19 @@ at a loopback HTTP origin. Apply verifies both grants, brings Primary mailbox
 history intake current, and drains Pending updates while holding the same
 exclusive state lock. A History gap pauses apply and preserves the queue.
 
-For each update, the relay verifies the Message pair and sets the desired
-`UNREAD` label on the individual Secondary message. If the write response
+For each update, the relay verifies the Message pair and checks the Primary
+history position again before setting the desired `UNREAD` label on the individual
+Secondary message. If history advanced during lookup, the relay leaves the
+update queued for fresh intake on the next run. If the write response
 cannot be confirmed, a later run brings history current and can retry the same
 label change. A later Primary change supersedes any older Pending update for
 that message.
 
-An empty exact-match search leaves the update pending for up to one hour from
-the time it was queued. An empty search at or after that deadline records an
-unmatched update. A Gmail error leaves the update pending. Another eligible
-Primary change starts a new lookup window.
+An empty exact-match lookup leaves the update pending for up to one hour from
+the time it was queued. At or after that deadline, an empty lookup or a late
+match for a known missing counterpart records an unmatched update. A Gmail
+error leaves the update pending. Another eligible Primary change starts a new
+lookup window.
 
 Run `mailbox-relay --config PATH status` to see the current pending count and
 the cumulative skipped and unmatched counts. Fixture tests can set the

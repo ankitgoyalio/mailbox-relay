@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from fake_gmail import Mailboxes, Response, fake_gmail, message
+from fake_gmail import MESSAGES_PATH, Mailboxes, Response, fake_gmail, message
 from relay_cli import (
     SECONDARY_TOKEN,
     fixture_configuration,
@@ -35,10 +35,10 @@ class PreviewTests(unittest.TestCase):
             ],
             primary_pages=[["p-read", "p-unread", "p-agree"]],
             searches={
-                "read+1=test@example.test": [["s-unread"]],
                 "unread@example.test": [["s-read"]],
                 "agree@example.test": [["s-agree"]],
             },
+            secondary_pages=[["s-unread", "s-read", "s-agree"]],
         )
 
         result, _ = self.preview(mailboxes)
@@ -129,6 +129,38 @@ class PreviewTests(unittest.TestCase):
         self.assertIn("Primary read, Secondary unread (0)", result.stdout)
         self.assertIn("Primary unread, Secondary read (0)", result.stdout)
         self.assertFalse(any("two%20words" in request.path for request in requests))
+
+    def test_matches_modern_message_ids_that_require_metadata_inventory(self):
+        mailboxes = Mailboxes(
+            primary=[
+                message("p-atom", "<part|other{tag}@example.test>"),
+                message("p-literal", "(source) <local@[x>@y:123]>"),
+                message("p-invalid", "<local@[folded literal]>"),
+            ],
+            secondary=[
+                message("s-near", "<local@[X>@y:123]>", "UNREAD"),
+                message("s-literal", "<local@[x>@y:123]>", "UNREAD"),
+                message("s-atom", "<part|other{tag}@example.test>", "UNREAD"),
+                message("s-invalid", "<local@[folded literal]>", "UNREAD"),
+            ],
+            primary_pages=[["p-atom", "p-literal", "p-invalid"]],
+            searches={},
+            secondary_pages=[["s-near", "s-invalid"], ["s-literal", "s-atom"]],
+        )
+
+        result, requests = self.preview(mailboxes)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Primary read, Secondary unread (2)", result.stdout)
+        self.assertIn("p-atom\ts-atom", result.stdout)
+        self.assertIn("p-literal\ts-literal", result.stdout)
+        self.assertIn("Primary messages with an unusable Message-ID: 1", result.stdout)
+        secondary_lists = [
+            parse_qs(urlsplit(request.path).query) for request in requests
+            if request.authorization == f"Bearer {SECONDARY_TOKEN}" and urlsplit(request.path).path == MESSAGES_PATH
+        ]
+        self.assertTrue(secondary_lists)
+        self.assertTrue(all("q" not in query for query in secondary_lists))
 
     def test_fails_instead_of_reporting_a_missing_match_when_search_is_unavailable(self):
         class FailedSearch(Mailboxes):

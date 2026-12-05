@@ -90,13 +90,14 @@ def message(message_id, header, *labels, header_name="Message-ID"):
 
 
 class Mailboxes:
-    def __init__(self, primary, secondary, primary_pages, searches):
+    def __init__(self, primary, secondary, primary_pages, searches, *, secondary_pages=None):
         self.messages = {
             PRIMARY_TOKEN: {item["id"]: item for item in primary},
             SECONDARY_TOKEN: {item["id"]: item for item in secondary},
         }
         self.primary_pages = primary_pages
         self.searches = searches
+        self.secondary_pages = secondary_pages
 
     def respond(self, request):
         token = (request.authorization or "").removeprefix("Bearer ")
@@ -116,6 +117,8 @@ class Mailboxes:
                 if "q" in query:
                     return Response(403, {})
                 pages = self.primary_pages
+            elif "q" not in query and self.secondary_pages is not None:
+                pages = self.secondary_pages
             else:
                 search = query.get("q", [""])[0]
                 if not search.startswith("rfc822msgid:<") or not search.endswith(">"):

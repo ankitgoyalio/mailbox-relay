@@ -45,15 +45,18 @@ struct RelayStatus {
     var unmatched = 0
     var activation: String? = nil
     var pause: String? = nil
+    var scheduledFailure: String? = nil
 
     func printReport() {
         let health = if progress.historyGap != nil { "History gap" }
+            else if scheduledFailure != nil { "Failed" }
             else if pause != nil { "Paused" }
             else if progress.checkpoint != nil { "Ready" }
             else { "Awaiting first poll" }
         print("Health: \(health)")
         print("Activation: \(activation == nil ? "inactive" : "active")")
         if let pause { print("Pause: \(pause)") }
+        if let scheduledFailure { print("Scheduled sync failure: \(scheduledFailure)") }
         print("Checkpoint: \(progress.checkpoint ?? "none")")
         print("Last successful run: \(progress.lastSuccessfulRun ?? "none")")
         print("Pending updates: \(pending.count)")
@@ -81,6 +84,15 @@ struct RelayState {
         configuration: RelayConfiguration, configPath: String,
         operation: (Self) async throws -> Value
     ) async throws -> Value {
+        try await withStateLock(configuration: configuration, configPath: configPath) { state, createState in
+            try await operation(state ?? createState())
+        }
+    }
+
+    static func withStateLock<Value>(
+        configuration: RelayConfiguration, configPath: String,
+        operation: (_ existingState: Self?, _ createState: () throws -> Self) async throws -> Value
+    ) async throws -> Value {
         let file = stateURL(configuration: configuration, configPath: configPath)
         let lock = try openPrivateFile(file.path + ".lock")
         defer { close(lock) }
@@ -89,17 +101,31 @@ struct RelayState {
         }
 
         // Keep the lock across HTTP requests and independent SQLite transactions.
+        func openDatabase() throws -> Self {
+            try openState(at: file, binding: StateBinding(configuration: configuration))
+        }
+        let state = FileManager.default.fileExists(atPath: file.path) ? try openDatabase() : nil
+        return try await operation(state, openDatabase)
+    }
+
+    private static func openState(at file: URL, binding: StateBinding) throws -> Self {
         close(try openPrivateFile(file.path))
         let state = try Self(database: SQLiteDatabase(path: file.path))
         try state.database.execute("PRAGMA foreign_keys = ON")
-        let binding = StateBinding(configuration: configuration)
         try state.database.transaction {
             if try state.schemaVersion() == "0" {
                 try state.createSchema(binding: binding)
             }
             try state.checkBinding(binding)
+            if try state.schemaVersion() == "1" {
+                try state.database.execute("""
+                    ALTER TABLE pending_updates ADD COLUMN counterpart_missing INTEGER NOT NULL DEFAULT 0
+                        CHECK (counterpart_missing IN (0, 1));
+                    PRAGMA user_version = 2;
+                    """)
+            }
         }
-        return try await operation(state)
+        return state
     }
 
     static func readStatus(configuration: RelayConfiguration, configPath: String) throws -> RelayStatus {
@@ -112,10 +138,6 @@ struct RelayState {
             try state.checkBinding(StateBinding(configuration: configuration))
             return try state.status()
         }
-    }
-
-    static func exists(configuration: RelayConfiguration, configPath: String) -> Bool {
-        FileManager.default.fileExists(atPath: stateURL(configuration: configuration, configPath: configPath).path)
     }
 
     func progress() throws -> RelayProgress {
@@ -135,6 +157,15 @@ struct RelayState {
             }
             return PendingUpdate(primaryID: primaryID, isUnread: unread == "1", queuedAt: queuedAt)
         }
+    }
+
+    func counterpartWasMissing(for update: PendingUpdate) throws -> Bool {
+        try !database.query("SELECT 1 FROM pending_updates WHERE primary_id = ? AND counterpart_missing = 1",
+                            [update.primaryID]) { _ in true }.isEmpty
+    }
+
+    func recordMissingCounterpart(for update: PendingUpdate) throws {
+        try database.run("UPDATE pending_updates SET counterpart_missing = 1 WHERE primary_id = ?", [update.primaryID])
     }
 
     func complete(_ update: PendingUpdate, outcome: ApplyOutcome? = nil, reason: String? = nil) throws {
@@ -158,7 +189,10 @@ struct RelayState {
     }
 
     func status() throws -> RelayStatus {
-        var report = try RelayStatus(progress: progress(), pending: pendingUpdates(), activation: activation())
+        var report = try RelayStatus(
+            progress: progress(), pending: pendingUpdates(), activation: activation(),
+            scheduledFailure: scheduledFailure()
+        )
         guard try !database.query(
             "SELECT 1 FROM sqlite_schema WHERE name = 'apply_outcomes'", decode: { _ in true }
         ).isEmpty else { return report }
@@ -173,6 +207,39 @@ struct RelayState {
             }
         }
         return report
+    }
+
+    func recordScheduledFailure(_ message: String) throws {
+        try database.transaction {
+            try database.execute("""
+                CREATE TABLE IF NOT EXISTS scheduled_sync_failure (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    message TEXT NOT NULL
+                )
+                """)
+            try database.run("""
+                INSERT INTO scheduled_sync_failure (singleton, message) VALUES (1, ?)
+                ON CONFLICT (singleton) DO UPDATE SET message = excluded.message
+                """, [message])
+        }
+    }
+
+    func finishScheduledRun(at date: Date? = nil) throws {
+        try database.transaction {
+            if let date { try markSuccessfulRun(at: date) }
+            if try scheduledFailure() != nil {
+                try database.execute("DELETE FROM scheduled_sync_failure")
+            }
+        }
+    }
+
+    private func scheduledFailure() throws -> String? {
+        guard try !database.query(
+            "SELECT 1 FROM sqlite_schema WHERE name = 'scheduled_sync_failure'", decode: { _ in true }
+        ).isEmpty else { return nil }
+        return try database.query("SELECT message FROM scheduled_sync_failure WHERE singleton = 1") {
+            $0.text(0)
+        }.first ?? nil
     }
 
     func activation() throws -> String? {
@@ -269,7 +336,8 @@ struct RelayState {
                     guard try primaryIndex.contains(gmailID: id) else { continue }
                     try database.run("""
                         INSERT INTO pending_updates (primary_id, unread, queued_at) VALUES (?, ?, ?)
-                        ON CONFLICT (primary_id) DO UPDATE SET unread = excluded.unread, queued_at = excluded.queued_at
+                        ON CONFLICT (primary_id) DO UPDATE SET unread = excluded.unread, queued_at = excluded.queued_at,
+                            counterpart_missing = 0
                         """, [id, isUnread ? "1" : "0", timestamp])
                 }
             }
@@ -352,9 +420,10 @@ struct RelayState {
             CREATE TABLE pending_updates (
                 primary_id TEXT PRIMARY KEY REFERENCES primary_identities(gmail_id),
                 unread INTEGER NOT NULL CHECK (unread IN (0, 1)),
-                queued_at TEXT NOT NULL
+                queued_at TEXT NOT NULL,
+                counterpart_missing INTEGER NOT NULL DEFAULT 0 CHECK (counterpart_missing IN (0, 1))
             ) WITHOUT ROWID;
-            PRAGMA user_version = 1;
+            PRAGMA user_version = 2;
             """)
         try database.run("""
             INSERT INTO relay_state (singleton, primary_email, secondary_email, service) VALUES (1, ?, ?, ?)
@@ -362,7 +431,7 @@ struct RelayState {
     }
 
     private func checkBinding(_ binding: StateBinding) throws {
-        guard try schemaVersion() == "1" else {
+        guard try ["1", "2"].contains(schemaVersion()) else {
             throw RelayFailure("Unsupported relay SQLite schema version.")
         }
         let matching = try database.query("""

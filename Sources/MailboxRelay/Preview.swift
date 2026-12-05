@@ -37,7 +37,7 @@ struct PreviewReport {
 
         for primary in inventory.sorted(by: { $0.id < $1.id }) {
             switch try await MessagePairing.resolve(
-                primary: primary, primaryIDs: index.gmailIDs(for:), secondary: secondary
+                primary: primary, primaryIDs: index.gmailIDs(for:), secondaryMatches: secondary.exactMatches(for:)
             ) {
             case .skipped(let reason):
                 report.exceptions[reason, default: 0] += 1

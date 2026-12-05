@@ -114,6 +114,19 @@ class ReadOnlyValidationTests(unittest.TestCase):
         self.assertEqual(requests, [])
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS service identity check")
+    def test_live_poll_checks_the_installed_identity_before_creating_state(self):
+        with tempfile.TemporaryDirectory() as folder:
+            configuration = fixture_configuration("http://127.0.0.1:8080")
+            del configuration["fixture"]
+            path = write_configuration(Path(folder) / "relay.json", configuration)
+
+            result = run_relay(path, "poll")
+
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("System Keychain lookup was not attempted", result.stderr)
+            self.assertEqual([file.name for file in Path(folder).iterdir()], ["relay.json"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS service identity check")
     def test_rejects_live_credentials_before_keychain_lookup_for_a_non_service_user(self):
         with tempfile.TemporaryDirectory() as folder:
             configuration = fixture_configuration("http://127.0.0.1:8080")

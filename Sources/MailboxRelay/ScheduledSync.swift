@@ -49,21 +49,21 @@ enum ScheduledSync {
             try LiveDeployment.requireServiceIdentity()
             try LiveDeployment.requireDaemon()
         }
-        guard RelayState.exists(configuration: configuration, configPath: configPath) else {
-            try await runInactive(
-                status: RelayStatus(progress: .empty, pending: []), configuration: configuration, configPath: configPath
-            )
-            return
-        }
-
-        try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
-            let status = try state.status()
+        try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, createState in
+            let status = try state?.status() ?? RelayStatus(progress: .empty, pending: [])
             if status.progress.historyGap != nil {
                 try printStatus(status, fixture: configuration.fixture != nil)
                 return
             }
-            guard status.activation != nil else {
-                try await runInactive(status: status, configuration: configuration, configPath: configPath)
+            guard status.activation != nil, let state else {
+                do {
+                    try await verifyInactive(configuration: configuration, configPath: configPath)
+                    try state?.finishScheduledRun()
+                } catch {
+                    try (state ?? createState()).recordScheduledFailure(failureMessage(for: error))
+                    throw error
+                }
+                if configuration.fixture != nil { try (state?.status() ?? status).printReport() }
                 return
             }
             let approval: LiveApproval?
@@ -77,30 +77,41 @@ enum ScheduledSync {
                 return
             }
 
-            let completed = try await SyncRun.run(state: state, at: configuration.fixture?.now) {
-                try await GmailAccess.verify(
-                    configuration: configuration, expectedCredentialFingerprint: approval?.credentialFingerprint
-                )
-            } setSecondaryUnread: { mailboxes, id, isUnread in
-                if let approval {
-                    try await mailboxes.secondary.setLiveUnread(messageID: id, isUnread: isUnread, approval: approval)
-                } else {
-                    try await mailboxes.secondary.setFixtureUnread(messageID: id, isUnread: isUnread)
+            do {
+                try await SyncRun.run(state: state, at: configuration.fixture?.now) {
+                    try await GmailAccess.verify(
+                        configuration: configuration, expectedCredentialFingerprint: approval?.credentialFingerprint
+                    )
+                } setSecondaryUnread: { mailboxes, id, isUnread in
+                    if let approval {
+                        try await mailboxes.secondary.setLiveUnread(messageID: id, isUnread: isUnread, approval: approval)
+                    } else {
+                        try await mailboxes.secondary.setFixtureUnread(messageID: id, isUnread: isUnread)
+                    }
                 }
+                try state.finishScheduledRun(at: configuration.fixture?.now ?? Date())
+            } catch {
+                if try state.progress().historyGap == nil {
+                    try state.recordScheduledFailure(failureMessage(for: error))
+                }
+                throw error
             }
-            try printStatus(completed, fixture: configuration.fixture != nil)
+            try printStatus(state.status(), fixture: configuration.fixture != nil)
         }
     }
 
-    private static func runInactive(
-        status: RelayStatus, configuration: RelayConfiguration, configPath: String
-    ) async throws {
+    private static func verifyInactive(configuration: RelayConfiguration, configPath: String) async throws {
         if configuration.fixture != nil {
             _ = try await GmailAccess.verify(configuration: configuration)
-            status.printReport()
         } else {
             try await LiveDeployment.verify(configuration: configuration, configPath: configPath)
         }
+    }
+
+    private static func failureMessage(for error: any Error) -> String {
+        if let http = error as? GmailHTTPError { return http.localizedDescription }
+        if let advanced = error as? PrimaryHistoryAdvanced { return advanced.localizedDescription }
+        return "The scheduled sync did not complete. Review the sync diagnostic and retry."
     }
 
     static func status(configuration: RelayConfiguration, configPath: String) throws -> RelayStatus {
@@ -161,10 +172,12 @@ enum ScheduledSync {
             let lastSuccessfulRun: String?
             let pendingUpdates: Int
             let pause: String?
+            let scheduledFailure: String?
         }
         let pause = status.progress.historyGap == nil ? status.pause : "History gap"
         try printEvidence(Event(
-            lastSuccessfulRun: status.progress.lastSuccessfulRun, pendingUpdates: status.pending.count, pause: pause
+            lastSuccessfulRun: status.progress.lastSuccessfulRun, pendingUpdates: status.pending.count, pause: pause,
+            scheduledFailure: status.scheduledFailure
         ))
     }
 }

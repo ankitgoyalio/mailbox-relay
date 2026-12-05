@@ -15,7 +15,7 @@ enum MessagePairing {
     static func resolve(
         primary: GmailMessageMetadata,
         primaryIDs: (MessageIdentity) throws -> [String],
-        secondary: GmailClient,
+        secondaryMatches: (MessageIdentity) async throws -> [GmailMessageMetadata],
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> Self {
         guard !primary.isInSpamOrTrash else { return .skipped(.excludedPrimary) }
@@ -28,7 +28,7 @@ enum MessagePairing {
         }
 
         guard try primaryIDs(identity) == [primary.id] else { return .skipped(.ambiguousPrimary) }
-        let matches = try await secondary.exactMatches(for: identity)
+        let matches = try await secondaryMatches(identity)
         guard let match = matches.first else { return .skipped(.missingSecondary) }
         guard matches.count == 1 else { return .skipped(.ambiguousSecondary) }
         guard !match.isInSpamOrTrash else { return .skipped(.excludedSecondary) }

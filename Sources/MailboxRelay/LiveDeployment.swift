@@ -6,7 +6,6 @@ import SystemConfiguration
 
 enum LiveDeployment {
     static let serviceUser = "_mailboxrelay"
-    static let identityDenied = "Live credentials require the dedicated relay service identity. System Keychain lookup was not attempted."
 
     struct Evidence: Codable {
         let schemaVersion: Int
@@ -29,7 +28,7 @@ enum LiveDeployment {
         let uid = getuid()
         guard uid != 0, uid == geteuid(),
               let service = getpwnam(serviceUser), service.pointee.pw_uid == uid else {
-            throw RelayFailure(identityDenied)
+            throw RelayFailure(SystemKeychain.identityDenied)
         }
         var limits = rlimit(rlim_cur: 0, rlim_max: 0)
         guard setrlimit(RLIMIT_CORE, &limits) == 0 else {

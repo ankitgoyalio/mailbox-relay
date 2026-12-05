@@ -1,29 +1,9 @@
 import Darwin
 import Foundation
-import Security
 
 struct LiveApproval {
     private static let path = DeploymentStamp.directory + "/sync-approval.json"
     private static let invalid = RelayFailure("Live sync requires a protected operator approval with successful evidence for this deployment.")
-
-    private struct Probe: Decodable {
-        let schemaVersion: Int
-        let environment: String
-        let observedAt: Date
-        let deployment: DeploymentStamp
-        let uid: UInt32
-        let keychainStatus: [String: Int32]
-        let trustedRelayDeniedBeforeLookup: Bool
-        let passed: Bool
-
-        func establishesDenial(uid expectedUID: UInt32, after authentication: LiveDeployment.Evidence) -> Bool {
-            schemaVersion == 2 && environment == "live" && deployment == authentication.deployment
-                && observedAt >= authentication.observedAt && uid == expectedUID && uid != authentication.serviceUID
-                && uid != 0 && passed && trustedRelayDeniedBeforeLookup
-                && Set(keychainStatus.keys) == Set(MailboxRole.allCases.map(\.rawValue))
-                && keychainStatus.values.allSatisfy { $0 == errSecAuthFailed || $0 == errSecInteractionNotAllowed }
-        }
-    }
 
     private struct Observations: Decodable {
         let priorBootSession: UUID
@@ -47,7 +27,7 @@ struct LiveApproval {
         let approved: Bool
         let authentication: LiveDeployment.Evidence
         let mailboxes: MailboxValidation.Report
-        let digestProbes: [String: Probe]
+        let digestProbes: [String: KeychainProbe]
         let observations: Observations
     }
 
@@ -74,7 +54,9 @@ struct LiveApproval {
               mailboxes.credentialFingerprint == auth.credentialFingerprint,
               Set(record.digestProbes.keys) == Set(record.observations.digestContexts.keys),
               record.observations.digestContexts.allSatisfy({ context, uid in
-                  record.digestProbes[context]?.establishesDenial(uid: uid, after: auth) == true
+                  guard let probe = record.digestProbes[context] else { return false }
+                  return probe.verifiesDenial && probe.deployment == auth.deployment && probe.observedAt >= auth.observedAt
+                      && probe.uid == uid && uid != auth.serviceUID && uid != 0
               }) else {
             throw invalid
         }

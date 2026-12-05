@@ -15,7 +15,7 @@ from relay_cli import (
     run_relay,
     write_configuration,
 )
-from test_history import HistoryMailbox, label
+from test_history import HISTORY_PATH, HistoryMailbox, label
 
 
 class ApplyMailbox(HistoryMailbox):
@@ -48,7 +48,10 @@ class ApplyMailbox(HistoryMailbox):
             labels.difference_update(body.get("removeLabelIds", []))
             item["labelIds"] = sorted(labels)
             return Response(200, {"id": message_id})
-        return super().respond(request)
+        response = super().respond(request)
+        if urlsplit(request.path).path == HISTORY_PATH and response.status == 200:
+            self.current_history_id = str(max(int(self.current_history_id), int(response.body["historyId"])))
+        return response
 
 
 class ApplyTests(unittest.TestCase):
@@ -138,12 +141,14 @@ class ApplyTests(unittest.TestCase):
             self.assertIn("Unmatched updates: 0", status)
 
             mailbox.search_failure = False
+            mailbox.searches["existing@example.test"] = [["s-read"]]
             self.successful(config, "apply")
             status = self.successful(config, "status")
             self.assertIn("Pending updates: 0", status)
             self.assertIn("Unmatched updates: 1", status)
             self.assertTrue(all(request.method == "GET" for request in requests))
 
+            mailbox.searches.clear()
             at("2026-06-01T13:05:00Z")
             mailbox.history[("105", None)] = Response(200, {
                 "historyId": "110",
@@ -156,6 +161,38 @@ class ApplyTests(unittest.TestCase):
             self.assertIn("Pending updates: 0", self.successful(config, "apply"))
             self.assertEqual([json.loads(request.body) for request in requests if request.method == "POST"],
                              [{"addLabelIds": ["UNREAD"]}])
+
+    def test_transient_lookup_failure_does_not_mark_a_counterpart_missing(self):
+        mailbox = ApplyMailbox()
+        search_failure = True
+
+        def respond(request):
+            if (search_failure and urlsplit(request.path).path == MESSAGES_PATH
+                    and request.authorization == f"Bearer {SECONDARY_TOKEN}"):
+                return Response(503, {})
+            return mailbox.respond(request)
+
+        with tempfile.TemporaryDirectory() as folder, fake_gmail(respond) as (url, requests):
+            configuration = fixture_configuration(url)
+            configuration["fixture"]["now"] = "2026-06-01T12:00:00Z"
+            config = write_configuration(Path(folder) / "relay.json", configuration)
+            self.successful(config, "apply")
+            mailbox.history[("100", None)] = Response(200, {
+                "historyId": "105",
+                "history": [{"id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]}],
+            })
+            self.assertIn("HTTP 503", run_relay(config, "apply").stderr)
+            self.assertIn("Pending updates: 1", self.successful(config, "status"))
+
+            search_failure = False
+            mailbox.history[("105", None)] = Response(200, {"historyId": "105"})
+            configuration["fixture"]["now"] = "2026-06-01T13:05:00Z"
+            write_configuration(config, configuration)
+            status = self.successful(config, "apply")
+            self.assertIn("Pending updates: 0", status)
+            self.assertIn("Unmatched updates: 0", status)
+            self.assertEqual([json.loads(request.body) for request in requests if request.method == "POST"],
+                             [{"removeLabelIds": ["UNREAD"]}])
 
     def test_retries_same_label_state_after_unusable_success_response(self):
         class InterruptedMailbox(ApplyMailbox):

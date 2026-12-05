@@ -6,13 +6,33 @@ struct MessageIdentity: Equatable, Sendable {
     init?(headerValue: String) {
         var header = headerValue[...]
         guard Self.skipCommentsAndWhitespace(in: &header),
-              header.popFirst() == "<", let end = header.firstIndex(of: ">") else { return nil }
+              header.popFirst() == "<", let at = header.firstIndex(of: "@"),
+              Self.isDotAtom(header[..<at]) else { return nil }
+        let right = header[header.index(after: at)...]
+        let end: String.Index
+        if right.first == "[" {
+            guard let close = right.firstIndex(of: "]"),
+                  right[right.index(after: right.startIndex)..<close].unicodeScalars.allSatisfy({
+                      (33...90).contains($0.value) || (94...126).contains($0.value)
+                  }) else { return nil }
+            end = right.index(after: close)
+        } else {
+            guard let close = right.firstIndex(of: ">"), Self.isDotAtom(right[..<close]) else { return nil }
+            end = close
+        }
         let identity = header[..<end]
-        header = header[header.index(after: end)...]
-        let parts = identity.split(separator: "@", omittingEmptySubsequences: false)
-        guard parts.count == 2, parts.allSatisfy(Self.isSearchableDotAtom),
+        header = header[end...]
+        guard header.popFirst() == ">",
               Self.skipCommentsAndWhitespace(in: &header), header.isEmpty else { return nil }
         self.value = String(identity)
+    }
+
+    var gmailSearch: String? {
+        // Use a single Gmail search term for common IDs. Other valid RFC forms
+        // may be interpreted as search syntax and need a metadata inventory.
+        let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._@-")
+        guard value.unicodeScalars.allSatisfy(safe.contains) else { return nil }
+        return "rfc822msgid:<\(value)>"
     }
 
     private static func skipCommentsAndWhitespace(in header: inout Substring) -> Bool {
@@ -44,9 +64,8 @@ struct MessageIdentity: Equatable, Sendable {
         return commentDepth == 0
     }
 
-    private static func isSearchableDotAtom(_ value: Substring) -> Bool {
-        // Restrict the RFC dot-atom syntax to characters usable within a Gmail search term.
-        let atomCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-/=?^_`~")
+    private static func isDotAtom(_ value: Substring) -> Bool {
+        let atomCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-/=?^_`{|}~")
         return value.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { atom in
             !atom.isEmpty && atom.unicodeScalars.allSatisfy(atomCharacters.contains)
         }
@@ -125,7 +144,7 @@ extension GmailClient {
         guard role == .secondary else {
             throw RelayFailure("Message-ID search requires the Secondary mailbox grant.")
         }
-        let candidates = try await metadataForListedMessages(search: "rfc822msgid:<\(identity.value)>")
+        let candidates = try await metadataForListedMessages(search: identity.gmailSearch)
         return candidates.filter { candidate in
             guard case .valid(let candidateIdentity) = candidate.identityHeader else { return false }
             return candidateIdentity == identity

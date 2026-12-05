@@ -133,14 +133,19 @@ struct MailboxValidation {
         let outcome: String
         if primaryMatches.count > 1 || secondaryMatches.count > 1 {
             outcome = "ambiguous"
-        } else if primary == nil {
-            outcome = "noExactPrimaryMatch"
-        } else if secondaryMatches.isEmpty {
-            outcome = "noExactSecondaryMatch"
-        } else if primary?.isInSpamOrTrash == true || secondaryMatches.first?.isInSpamOrTrash == true {
-            outcome = "excludedForSpamOrTrash"
+        } else if let primary {
+            switch try await MessagePairing.resolve(
+                primary: primary, primaryIDs: { _ in primaryMatches }, secondaryMatches: { _ in secondaryMatches }
+            ) {
+            case .paired: outcome = "paired"
+            case .skipped(.excludedPrimary) where secondaryMatches.isEmpty, .skipped(.missingSecondary):
+                outcome = "noExactSecondaryMatch"
+            case .skipped(.excludedPrimary), .skipped(.excludedSecondary): outcome = "excludedForSpamOrTrash"
+            case .skipped(.ambiguousPrimary), .skipped(.ambiguousSecondary): outcome = "ambiguous"
+            case .skipped(.missingHeader), .skipped(.unusableHeader): outcome = "noExactPrimaryMatch"
+            }
         } else {
-            outcome = "paired"
+            outcome = "noExactPrimaryMatch"
         }
         let match = Match(
             primaryMatches: primaryMatches.count,
