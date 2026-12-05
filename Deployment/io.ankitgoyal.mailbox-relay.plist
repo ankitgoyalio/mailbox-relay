@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>io.ankitgoyal.mailbox-relay</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Library/MailboxRelay/mailbox-relay</string>
+        <string>--config</string>
+        <string>/Library/MailboxRelay/relay.json</string>
+        <string>sync</string>
+    </array>
+    <key>UserName</key>
+    <string>_mailboxrelay</string>
+    <key>GroupName</key>
+    <string>_mailboxrelay</string>
+    <key>StartInterval</key>
+    <integer>60</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>Umask</key>
+    <integer>63</integer>
+    <key>HardResourceLimits</key>
+    <dict>
+        <key>Core</key>
+        <integer>0</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/var/log/mailbox-relay/validation.jsonl</string>
+    <key>StandardErrorPath</key>
+    <string>/var/log/mailbox-relay/validation.err</string>
+</dict>
+</plist>
