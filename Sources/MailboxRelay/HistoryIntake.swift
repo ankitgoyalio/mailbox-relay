@@ -1,3 +1,5 @@
+import Foundation
+
 struct FreshCheckpoint {
     let historyID: String
     let inventory: [GmailMessageMetadata]
@@ -16,6 +18,8 @@ enum HistoryIntake {
     @discardableResult
     static func poll(
         state: RelayState,
+        at date: Date? = nil,
+        markRunSuccessful: Bool = true,
         authorize: () async throws -> VerifiedMailboxes,
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> VerifiedMailboxes {
@@ -24,7 +28,7 @@ enum HistoryIntake {
         let mailboxes = try await authorize()
         guard let checkpoint = progress.checkpoint else {
             let fresh = try await FreshCheckpoint.capture(using: mailboxes)
-            try state.initialize(from: fresh)
+            try state.initialize(from: fresh, at: date ?? Date(), markRunSuccessful: markRunSuccessful)
             return mailboxes
         }
 
@@ -46,11 +50,11 @@ enum HistoryIntake {
         for id in deliveredIDs.sorted() {
             deliveries[id] = try await mailboxes.primary.messageMetadata(id: id)
         }
-        try state.commit(batch, deliveries: deliveries)
+        try state.commit(batch, deliveries: deliveries, at: date ?? Date(), markRunSuccessful: markRunSuccessful)
         return mailboxes
     }
 
     private static func historyGapError() -> RelayFailure {
-        RelayFailure("History gap. Primary intake is paused. Run status to inspect the checkpoint and Pending updates.")
+        RelayFailure("History gap. Primary intake is paused. Run recovery-report to review Pending updates and read-status mismatches.")
     }
 }

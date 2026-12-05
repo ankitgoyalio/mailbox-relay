@@ -29,9 +29,16 @@ struct PendingUpdate {
     let queuedAt: String
 }
 
+enum ApplyOutcome: String {
+    case skipped
+    case unmatched
+}
+
 struct RelayStatus {
     let progress: RelayProgress
     let pending: [PendingUpdate]
+    var skipped = 0
+    var unmatched = 0
 
     func printReport() {
         let health = if progress.historyGap != nil { "History gap" }
@@ -41,6 +48,8 @@ struct RelayStatus {
         print("Checkpoint: \(progress.checkpoint ?? "none")")
         print("Last successful run: \(progress.lastSuccessfulRun ?? "none")")
         print("Pending updates: \(pending.count)")
+        print("Skipped updates: \(skipped)")
+        print("Unmatched updates: \(unmatched)")
         if let historyGap = progress.historyGap {
             print("History gap detected: \(historyGap)")
         }
@@ -115,19 +124,98 @@ struct RelayState {
         }
     }
 
-    func status() throws -> RelayStatus {
-        try RelayStatus(progress: progress(), pending: pendingUpdates())
-    }
-
-    func initialize(from fresh: FreshCheckpoint) throws {
+    func complete(_ update: PendingUpdate, outcome: ApplyOutcome? = nil, reason: String? = nil) throws {
         try database.transaction {
-            try primaryIndex.replace(with: fresh.inventory)
-            try recordSuccessfulIntake(checkpoint: fresh.historyID, at: Self.timestamp())
+            if let outcome {
+                try database.execute("""
+                    CREATE TABLE IF NOT EXISTS apply_outcomes (
+                        primary_id TEXT NOT NULL,
+                        queued_at TEXT NOT NULL,
+                        outcome TEXT NOT NULL CHECK (outcome IN ('skipped', 'unmatched')),
+                        reason TEXT
+                    )
+                    """)
+                try database.run(
+                    "INSERT INTO apply_outcomes (primary_id, queued_at, outcome, reason) VALUES (?, ?, ?, ?)",
+                    [update.primaryID, update.queuedAt, outcome.rawValue, reason]
+                )
+            }
+            try database.run("DELETE FROM pending_updates WHERE primary_id = ?", [update.primaryID])
         }
     }
 
-    func commit(_ batch: PrimaryHistoryBatch, deliveries: [String: GmailMessageMetadata]) throws {
-        let timestamp = Self.timestamp()
+    func status() throws -> RelayStatus {
+        var report = try RelayStatus(progress: progress(), pending: pendingUpdates())
+        guard try !database.query(
+            "SELECT 1 FROM sqlite_schema WHERE name = 'apply_outcomes'", decode: { _ in true }
+        ).isEmpty else { return report }
+        let counts = try database.query("SELECT outcome, COUNT(*) FROM apply_outcomes GROUP BY outcome") {
+            ($0.text(0), Int($0.text(1) ?? "") ?? 0)
+        }
+        for (outcome, count) in counts {
+            switch outcome {
+            case ApplyOutcome.skipped.rawValue: report.skipped = count
+            case ApplyOutcome.unmatched.rawValue: report.unmatched = count
+            default: break
+            }
+        }
+        return report
+    }
+
+    func initialize(from fresh: FreshCheckpoint, at date: Date, markRunSuccessful: Bool) throws {
+        try database.transaction {
+            try installFreshCheckpoint(fresh, at: markRunSuccessful ? Self.timestamp(date) : nil)
+        }
+    }
+
+    func recover(from fresh: FreshCheckpoint, gap: String, expiredCheckpoint: String) throws -> Int {
+        try database.transaction {
+            let retirementTime = Self.timestamp()
+            let count = try retirePendingUpdates(
+                gap: gap, expiredCheckpoint: expiredCheckpoint, freshCheckpoint: fresh.historyID, at: retirementTime
+            )
+            try installFreshCheckpoint(fresh, at: retirementTime)
+            return count
+        }
+    }
+
+    private func retirePendingUpdates(
+        gap: String, expiredCheckpoint: String, freshCheckpoint: String, at timestamp: String
+    ) throws -> Int {
+        // Add the audit table on first use, including when recovering a pre-existing database.
+        try database.execute("""
+            CREATE TABLE IF NOT EXISTS retired_pending_updates (
+                primary_id TEXT NOT NULL,
+                unread INTEGER NOT NULL CHECK (unread IN (0, 1)),
+                queued_at TEXT NOT NULL,
+                history_gap TEXT NOT NULL,
+                expired_checkpoint TEXT NOT NULL,
+                fresh_checkpoint TEXT NOT NULL,
+                retired_at TEXT NOT NULL
+            );
+            """)
+        try database.run("""
+            INSERT INTO retired_pending_updates (
+                primary_id, unread, queued_at, history_gap, expired_checkpoint, fresh_checkpoint, retired_at
+            )
+            SELECT primary_id, unread, queued_at, ?, ?, ?, ? FROM pending_updates
+            """, [gap, expiredCheckpoint, freshCheckpoint, timestamp])
+        let count = try database.query("SELECT changes()") { $0.text(0).flatMap(Int.init) }.first ?? nil
+        guard let count else { throw RelayFailure("Could not count retired Pending updates.") }
+        try database.execute("DELETE FROM pending_updates")
+        return count
+    }
+
+    private func installFreshCheckpoint(_ fresh: FreshCheckpoint, at timestamp: String?) throws {
+        try primaryIndex.replace(with: fresh.inventory)
+        try recordIntake(checkpoint: fresh.historyID, successfulAt: timestamp)
+        try database.execute("UPDATE relay_state SET history_gap = NULL WHERE singleton = 1")
+    }
+
+    func commit(
+        _ batch: PrimaryHistoryBatch, deliveries: [String: GmailMessageMetadata], at date: Date, markRunSuccessful: Bool
+    ) throws {
+        let timestamp = Self.timestamp(date)
         try database.transaction {
             for change in batch.changes {
                 switch change {
@@ -147,7 +235,7 @@ struct RelayState {
                         """, [id, isUnread ? "1" : "0", timestamp])
                 }
             }
-            try recordSuccessfulIntake(checkpoint: batch.checkpoint, at: timestamp)
+            try recordIntake(checkpoint: batch.checkpoint, successfulAt: markRunSuccessful ? timestamp : nil)
         }
     }
 
@@ -163,15 +251,19 @@ struct RelayState {
         try primaryIndex.remove(gmailID: id)
     }
 
-    private func recordSuccessfulIntake(checkpoint: String, at timestamp: String) throws {
+    func markSuccessfulRun(at date: Date) throws {
+        try database.run("UPDATE relay_state SET last_successful_run = ? WHERE singleton = 1", [Self.timestamp(date)])
+    }
+
+    private func recordIntake(checkpoint: String, successfulAt timestamp: String?) throws {
         try database.run(
-            "UPDATE relay_state SET checkpoint = ?, last_successful_run = ? WHERE singleton = 1",
+            "UPDATE relay_state SET checkpoint = ?, last_successful_run = COALESCE(?, last_successful_run) WHERE singleton = 1",
             [checkpoint, timestamp]
         )
     }
 
-    private static func timestamp() -> String {
-        Date().formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
+    private static func timestamp(_ date: Date = Date()) -> String {
+        date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
     }
 
     private static func stateURL(configuration: RelayConfiguration, configPath: String) -> URL {
