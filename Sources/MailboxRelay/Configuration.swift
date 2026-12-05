@@ -55,9 +55,10 @@ struct FixtureConfiguration: Decodable, GmailGrantProvider {
     let baseURL: URL
     let primary: GmailGrant?
     let secondary: GmailGrant?
+    let now: Date?
 
     private enum CodingKeys: String, CodingKey {
-        case baseURL, primary, secondary
+        case baseURL, primary, secondary, now
     }
 
     init(from decoder: any Decoder) throws {
@@ -76,6 +77,15 @@ struct FixtureConfiguration: Decodable, GmailGrantProvider {
         self.baseURL = baseURL
         primary = try values.decodeIfPresent(GmailGrant.self, forKey: .primary)
         secondary = try values.decodeIfPresent(GmailGrant.self, forKey: .secondary)
+        if let value = try values.decodeIfPresent(String.self, forKey: .now) {
+            guard let date = (try? Date(value, strategy: .iso8601))
+                ?? (try? Date(value, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))) else {
+                throw RelayFailure("Fixture now must be an ISO 8601 timestamp.")
+            }
+            now = date
+        } else {
+            now = nil
+        }
     }
 
     func grant(for role: MailboxRole) async throws -> GmailGrant {

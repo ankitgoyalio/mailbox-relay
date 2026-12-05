@@ -29,6 +29,29 @@ struct GmailClient: Sendable {
     }
 
     func get<Value: Decodable>(_ path: String, query: [URLQueryItem] = []) async throws -> Value {
+        try await send(path, query: query)
+    }
+
+    func setFixtureUnread(messageID: String, isUnread: Bool) async throws {
+        guard role == .secondary, baseURL.scheme == "http",
+              let host = baseURL.host, ["127.0.0.1", "[::1]", "::1"].contains(host),
+              baseURL.port != nil else {
+            throw RelayFailure("Apply requires a loopback Secondary mailbox fixture.")
+        }
+        guard !messageID.contains("/") else { throw RelayFailure("Invalid Gmail message identifier.") }
+        let key = isUnread ? "addLabelIds" : "removeLabelIds"
+        let body = try JSONEncoder().encode([key: ["UNREAD"]])
+        let message: GmailMessageMetadata = try await send(
+            "messages/\(messageID)/modify", query: [URLQueryItem(name: "fields", value: "id")], body: body
+        )
+        guard message.id == messageID else {
+            throw RelayFailure("Gmail returned a label update for an unexpected Secondary mailbox message.")
+        }
+    }
+
+    private func send<Value: Decodable>(
+        _ path: String, query: [URLQueryItem], body: Data? = nil
+    ) async throws -> Value {
         let segments = path.split(separator: "/", omittingEmptySubsequences: false)
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~")
         guard segments.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
@@ -45,7 +68,11 @@ struct GmailClient: Sendable {
             throw RelayFailure("Invalid Gmail request URL.")
         }
         var request = URLRequest(url: url)
-        request.httpMethod = "GET"
+        request.httpMethod = body == nil ? "GET" : "POST"
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
 
         let (data, response): (Data, URLResponse)

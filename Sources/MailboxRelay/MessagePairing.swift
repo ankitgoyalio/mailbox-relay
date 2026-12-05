@@ -15,7 +15,8 @@ enum MessagePairing {
     static func resolve(
         primary: GmailMessageMetadata,
         primaryIDs: (MessageIdentity) throws -> [String],
-        secondary: GmailClient
+        secondary: GmailClient,
+        isolation: isolated (any Actor)? = #isolation
     ) async throws -> Self {
         guard !primary.isInSpamOrTrash else { return .skipped(.excludedPrimary) }
 

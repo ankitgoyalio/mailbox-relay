@@ -1,6 +1,6 @@
 import Foundation
 
-let usage = "Usage: mailbox-relay --config PATH <verify-auth|preview|poll|status>"
+let usage = "Usage: mailbox-relay --config PATH <verify-auth|preview|poll|apply|status>"
 
 do {
     var arguments = Array(CommandLine.arguments.dropFirst())
@@ -15,12 +15,14 @@ do {
     let path = arguments[option + 1]
     arguments.removeSubrange(option...(option + 1))
     guard arguments.count == 1, let command = arguments.first,
-          ["verify-auth", "preview", "poll", "status"].contains(command) else {
+          ["verify-auth", "preview", "poll", "apply", "status"].contains(command) else {
         throw RelayFailure(usage)
     }
 
     let configuration = try RelayConfiguration.load(from: path)
     switch command {
+    case "apply":
+        try await FixtureApply.run(configuration: configuration, configPath: path)
     case "status":
         try RelayState.readStatus(configuration: configuration, configPath: path).printReport()
     case "poll":
