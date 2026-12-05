@@ -1,10 +1,10 @@
 # Deploy and validate Mailbox Relay
 
-The included system LaunchDaemon refreshes both grants and verifies their Gmail
-profiles. It runs at boot and retries failures. The validation commands use
-Gmail reads and leave the relay database untouched. Google's OAuth token
-exchange uses HTTPS POST. The existing forwarding filters continue to control
-delivery.
+The system LaunchDaemon runs `sync` at boot and every 60 seconds. Before
+activation it refreshes both grants, verifies their Gmail profiles and logs
+read-only deployment evidence. The validation commands use Gmail reads and
+leave the relay database untouched. Google's OAuth token exchange uses HTTPS
+POST. The existing forwarding filters continue to control delivery.
 
 ## Prepare the Mac mini
 
@@ -63,9 +63,11 @@ Edit the installed config as root with the two distinct Gmail addresses. The
 config is readable by the digest identity so the relay can demonstrate that
 it rejects that identity before Keychain lookup. Put only addresses and the
 state path in it. Check owners, modes, ACLs and parent directories so the
-digest cannot replace the binaries, config, daemon or evidence. Run the
-install commands for a fresh deployment. For updates, preserve the existing
-config and evidence.
+digest cannot replace the binaries, config, daemon or evidence. The relay
+requires these installed files and their parent directories to be root-owned,
+without group or world write access or extended ACLs. Run the install
+commands for a fresh deployment. During updates, preserve the config and
+evidence and repeat validation for the replacement deployment.
 
 ## Enroll separate OAuth grants
 
@@ -208,12 +210,60 @@ configuration, and preview review as operator observations. Keep the sample
 plan, raw headers, Gmail message IDs, history IDs and account addresses out
 of this evidence. Remove the private plan from the host when finished.
 
-For #8, require genuine records of all three kinds plus the operator
-observations. The schema version and deployment stamp identify the observed
-boot session and bind the records to the installed binary and configuration.
-Assemble the records on one boot, compare those stamps, and check the deployed
-job and credential enrollment before any activation. File presence and a
-successful fixture run cannot establish live validation. Treat replaced
-binaries, changed configuration, credential rotation and changes to digest
-execution identity as reasons to repeat applicable checks. Activation follows
-a separate operator approval and fresh checkpoint.
+Use the schema version 2 records for the post-reboot check, the mailbox review,
+and the digest probes. Run the probes and mailbox validation after the successful
+post-reboot record, during that same boot. The records identify the boot session
+and bind validation to the host, installed binary, configuration, and LaunchDaemon.
+The authentication and mailbox records include a fingerprint of the enrolled
+grant pair. Keep these records with the deployment evidence.
+
+## Approve live sync
+
+After reviewing the evidence and deciding to enable writes, prepare a
+`sync-approval.json` document in the root-only evidence directory. Use the
+entire JSON objects emitted by the relay and the Keychain probe. The document
+has these fields.
+
+| Field | Value |
+| --- | --- |
+| `schemaVersion` | `1` |
+| `approved` | `true` when the operator approves live sync |
+| `authentication` | The successful pre-login record from `validation.jsonl` |
+| `mailboxes` | The passing live `validate-mailboxes` record |
+| `digestProbes` | An object mapping each digest context name to its passing Keychain probe record |
+| `observations` | The operator's observations described below |
+
+In `observations`, set `priorBootSession` to the recorded boot UUID from before
+the reboot. Set `digestContexts` to an object mapping every probed digest context
+name to its numeric UID. Record each of these checks as `true` only after it has
+been completed.
+
+- `launchDaemonVerified` and `noDesktopLoginBeforeVerification`
+- `durableGrantsVerified`
+- `deliveryPathsAndActionsVerified` and `previewReviewed`
+- `ambiguitySkipVerified`
+
+During the same post-reboot session, install the approval as root and run the
+explicit activation command.
+
+```fish
+sudo install -o root -g _mailboxrelay -m 0640 /var/db/mailbox-relay-evidence/sync-approval.json /Library/MailboxRelay/sync-approval.json
+sudo -u _mailboxrelay /Library/MailboxRelay/mailbox-relay --config /Library/MailboxRelay/relay.json activate --approve
+sudo -u _mailboxrelay /Library/MailboxRelay/mailbox-relay --config /Library/MailboxRelay/relay.json status
+```
+
+Activation verifies the mailbox profiles and captures a fresh Primary
+checkpoint. It replaces the Primary identity index, clears earlier Pending
+updates, and records activation in one SQLite transaction. Activation performs
+Gmail reads only. The next daemon run can apply eligible changes since that
+checkpoint. Preview mismatches require a separate cleanup decision. Repeating
+activation with the same approval preserves the current checkpoint.
+
+An activated deployment keeps syncing across later boots with the same installed
+files, enrolled grant pair, service UID, and approval. The `status` command
+shows activation, the last successful run, Pending updates, and a pause reason.
+Remove the installed approval to pause live writes. Stop the job before
+deployment changes that must wait for all in-flight requests to finish. Repeat
+validation and approve again after replacing the binary, changing the
+configuration or LaunchDaemon, rotating grants, or changing digest execution
+identities. For a History gap, follow the [recovery guide](history-gap-recovery.md).

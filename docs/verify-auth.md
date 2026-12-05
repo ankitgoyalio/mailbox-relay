@@ -27,7 +27,7 @@ Pairing uses a single bracketed Message-ID with case preserved. The preview
 counts obsolete forms and IDs outside the supported Gmail search syntax as
 unusable. It reads mailbox metadata and leaves the relay queue untouched.
 
-## Poll Primary mailbox history
+## Poll Primary mailbox history with a fixture
 
 ```sh
 .build/debug/mailbox-relay --config /path/to/relay.json poll
@@ -37,7 +37,8 @@ unusable. It reads mailbox metadata and leaves the relay queue untouched.
 The first poll captures a fresh checkpoint before inventorying the Primary
 mailbox. Subsequent polls read all history pages and record the latest read or
 unread transition for each affected message. Initial delivery and preview
-mismatches leave the queue untouched. Polling uses Gmail reads only.
+mismatches leave the queue untouched. Polling uses Gmail reads only. Live intake
+runs through the system LaunchDaemon after [activation](deployment-validation.md#approve-live-sync).
 
 By default the relay stores state beside the configuration in
 `relay.json.sqlite3`. Set `statePath` to choose a different file. Relative paths
@@ -46,9 +47,10 @@ mailbox identities and the Gmail environment, including the origin for fixtures.
 Keep the database and its adjacent lock file in the same location while runs can
 overlap.
 
-`status` reads local state without contacting Gmail. It shows the last completed
-poll, its checkpoint, and the Pending updates by Primary Gmail message ID. A
-failed poll leaves the previous checkpoint and queue available for a retry.
+`status` checks local state without contacting Gmail. It shows activation,
+the last successful run, its checkpoint, and the Pending updates by Primary
+Gmail message ID. A failed poll leaves the previous checkpoint and queue
+available for a retry.
 If Gmail reports that the checkpoint has expired, the relay records a History gap
 and pauses intake while preserving the existing Pending updates.
 
@@ -82,5 +84,14 @@ configuration. This is an example of the generated format.
 ```
 
 Use invented tokens in fixtures. The CLI accepts a numeric loopback HTTP origin
-with an explicit port and refuses HTTP redirects. For live OAuth, Keychain enrollment and post-reboot checks, follow the
+with an explicit port and refuses HTTP redirects. Exercise the scheduled
+activation path with a passing report from the same fixture and mailbox pair.
+
+```sh
+.build/debug/mailbox-relay --config relay.json validate-mailboxes plan.json > mailboxes.json
+.build/debug/mailbox-relay --config relay.json activate --approve --fixture-evidence mailboxes.json
+.build/debug/mailbox-relay --config relay.json sync
+```
+
+For live OAuth, Keychain enrollment and post-reboot checks, follow the
 [deployment and validation guide](deployment-validation.md).

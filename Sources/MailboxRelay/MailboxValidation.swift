@@ -32,23 +32,34 @@ struct MailboxValidation {
         }
     }
 
-    private struct Match: Encodable {
+    struct Match: Codable {
         var primaryMatches = 0
         var secondaryMatches = 0
         var paired = false
         var outcome = "headerMismatch"
     }
 
-    private struct Report: Encodable {
-        let schemaVersion = 1
+    struct Report: Codable {
+        let schemaVersion: Int
         let environment: String
         let deployment: DeploymentStamp?
-        let observedAt = Date()
+        let fixtureBinding: String?
+        let credentialFingerprint: String?
+        let observedAt: Date
         let samples: [String: Match]
         let forwardedTransitions: [String]
         let forwardedExampleChangedMembership: Bool
         let preview: PreviewReport.Summary
         let passed: Bool
+
+        var checksPassed: Bool {
+            schemaVersion == 2 && passed && !forwardedExampleChangedMembership
+                && forwardedTransitions == ["read", "unread"]
+                && Set(samples.keys) == Set(DeliveryPath.allCases.map(\.rawValue))
+                && samples.values.allSatisfy {
+                    $0.paired && $0.outcome == "paired" && $0.primaryMatches == 1 && $0.secondaryMatches == 1
+                }
+        }
     }
 
     static func run(configuration: RelayConfiguration, configPath: String, planPath: String) async throws {
@@ -90,8 +101,12 @@ struct MailboxValidation {
         let preview = try await PreviewReport.build(inventory: inventory, index: index, secondary: mailboxes.secondary)
         let passed = matches.values.allSatisfy(\.paired) && !changedMembership && transitions == ["read", "unread"]
         try printEvidence(Report(
+            schemaVersion: 2,
             environment: configuration.fixture == nil ? "live" : "fixture",
             deployment: deployment,
+            fixtureBinding: configuration.fixture.map { _ in StateBinding(configuration: configuration).fingerprint },
+            credentialFingerprint: mailboxes.credentialFingerprint,
+            observedAt: Date(),
             samples: matches,
             forwardedTransitions: transitions,
             forwardedExampleChangedMembership: changedMembership,
@@ -135,6 +150,12 @@ struct MailboxValidation {
         )
         return (match, match.paired ? primary?.id : nil)
     }
+}
+
+func evidenceDecoder() -> JSONDecoder {
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    return decoder
 }
 
 func printEvidence(_ evidence: some Encodable) throws {

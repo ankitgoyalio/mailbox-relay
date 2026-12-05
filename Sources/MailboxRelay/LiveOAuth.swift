@@ -7,7 +7,7 @@ import Security
 #endif
 
 struct GoogleRefresh: GmailGrantProvider {
-    private struct Credential: Decodable {
+    private struct Credential: Codable {
         let clientID: String
         let clientSecret: String
         let refreshToken: String
@@ -22,6 +22,7 @@ struct GoogleRefresh: GmailGrantProvider {
     private let primary: Credential
     private let secondary: Credential
     private let session: URLSession
+    let credentialFingerprint: String
 
     init(session: URLSession) throws {
         try LiveDeployment.requireServiceIdentity()
@@ -37,6 +38,9 @@ struct GoogleRefresh: GmailGrantProvider {
         guard primary.refreshToken != secondary.refreshToken else {
             throw RelayFailure("The Primary mailbox and Secondary mailbox require separate refresh tokens.")
         }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        credentialFingerprint = try sha256(encoder.encode([primary, secondary]))
         self.session = session
         #else
         throw RelayFailure("Live Gmail authentication requires macOS.")

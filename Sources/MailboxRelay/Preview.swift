@@ -1,5 +1,5 @@
 struct PreviewReport {
-    struct Summary: Encodable {
+    struct Summary: Codable {
         let primaryReadSecondaryUnread: Int
         let primaryUnreadSecondaryRead: Int
         let pairingExceptions: [String: Int]

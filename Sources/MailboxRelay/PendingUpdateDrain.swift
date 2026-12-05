@@ -6,17 +6,29 @@ enum FixtureApply {
             throw RelayFailure("Apply requires a loopback Gmail fixture.")
         }
         try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
-            let mailboxes = try await HistoryIntake.poll(state: state, at: fixture.now, markRunSuccessful: false) {
+            let status = try await SyncRun.run(state: state, at: fixture.now) {
                 try await GmailAccess.verify(configuration: configuration)
-            }
-            try await PendingUpdateDrain.run(
-                state: state, mailboxes: mailboxes, now: { fixture.now ?? Date() }
-            ) { messageID, isUnread in
+            } setSecondaryUnread: { mailboxes, messageID, isUnread in
                 try await mailboxes.secondary.setFixtureUnread(messageID: messageID, isUnread: isUnread)
             }
-            try state.markSuccessfulRun(at: fixture.now ?? Date())
-            try state.status().printReport()
+            status.printReport()
         }
+    }
+}
+
+enum SyncRun {
+    static func run(
+        state: RelayState, at date: Date?,
+        authorize: () async throws -> VerifiedMailboxes,
+        setSecondaryUnread: (VerifiedMailboxes, String, Bool) async throws -> Void,
+        isolation: isolated (any Actor)? = #isolation
+    ) async throws -> RelayStatus {
+        let mailboxes = try await HistoryIntake.poll(state: state, at: date, markRunSuccessful: false, authorize: authorize)
+        try await PendingUpdateDrain.run(state: state, mailboxes: mailboxes, now: { date ?? Date() }) { id, isUnread in
+            try await setSecondaryUnread(mailboxes, id, isUnread)
+        }
+        try state.markSuccessfulRun(at: date ?? Date())
+        return try state.status()
     }
 }
 

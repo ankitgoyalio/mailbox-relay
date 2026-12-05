@@ -38,6 +38,18 @@ struct GmailClient: Sendable {
               baseURL.port != nil else {
             throw RelayFailure("Apply requires a loopback Secondary mailbox fixture.")
         }
+        try await setUnread(messageID: messageID, isUnread: isUnread)
+    }
+
+    func setLiveUnread(messageID: String, isUnread: Bool, approval: LiveApproval) async throws {
+        guard role == .secondary, baseURL.absoluteString == "https://gmail.googleapis.com" else {
+            throw RelayFailure("Live sync requires the live Secondary mailbox.")
+        }
+        try approval.requireUnchanged()
+        try await setUnread(messageID: messageID, isUnread: isUnread)
+    }
+
+    private func setUnread(messageID: String, isUnread: Bool) async throws {
         guard !messageID.contains("/") else { throw RelayFailure("Invalid Gmail message identifier.") }
         let key = isUnread ? "addLabelIds" : "removeLabelIds"
         let body = try JSONEncoder().encode([key: ["UNREAD"]])
@@ -112,19 +124,29 @@ struct VerifiedMailboxes: Sendable {
     let secondary: GmailClient
     let primaryProfile: GmailProfile
     let secondaryProfile: GmailProfile
+    let credentialFingerprint: String?
 }
 
 enum GmailAccess {
-    static func verify(configuration: RelayConfiguration) async throws -> VerifiedMailboxes {
+    static func verify(
+        configuration: RelayConfiguration, expectedCredentialFingerprint: String? = nil
+    ) async throws -> VerifiedMailboxes {
         let provider: any GmailGrantProvider
         let baseURL: URL
         let session = makeSession()
+        let credentialFingerprint: String?
         if let fixture = configuration.fixture {
             provider = fixture
             baseURL = fixture.baseURL
+            credentialFingerprint = nil
         } else {
-            provider = try GoogleRefresh(session: session)
+            let refresh = try GoogleRefresh(session: session)
+            provider = refresh
+            credentialFingerprint = refresh.credentialFingerprint
             baseURL = URL(string: "https://gmail.googleapis.com")!
+        }
+        if let expectedCredentialFingerprint, expectedCredentialFingerprint != credentialFingerprint {
+            throw RelayFailure("The enrolled Gmail grants changed. Review new live validation before syncing.")
         }
 
         let primaryGrant = try await checkedGrant(from: provider, for: .primary)
@@ -145,8 +167,13 @@ enum GmailAccess {
         try checkProfile(secondaryProfile, role: .secondary, configuration: configuration)
         return VerifiedMailboxes(
             primary: primary, secondary: secondary,
-            primaryProfile: primaryProfile, secondaryProfile: secondaryProfile
+            primaryProfile: primaryProfile, secondaryProfile: secondaryProfile,
+            credentialFingerprint: credentialFingerprint
         )
+    }
+
+    static func enrolledCredentialFingerprint() throws -> String {
+        try GoogleRefresh(session: makeSession()).credentialFingerprint
     }
 
     private static func makeSession() -> URLSession {

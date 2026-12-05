@@ -13,6 +13,10 @@ struct StateBinding {
             "fixture:\($0.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")))"
         } ?? "live"
     }
+
+    var fingerprint: String {
+        sha256(Data([primaryEmail, secondaryEmail, service].joined(separator: "\0").utf8))
+    }
 }
 
 struct RelayProgress {
@@ -39,12 +43,17 @@ struct RelayStatus {
     let pending: [PendingUpdate]
     var skipped = 0
     var unmatched = 0
+    var activation: String? = nil
+    var pause: String? = nil
 
     func printReport() {
         let health = if progress.historyGap != nil { "History gap" }
+            else if pause != nil { "Paused" }
             else if progress.checkpoint != nil { "Ready" }
             else { "Awaiting first poll" }
         print("Health: \(health)")
+        print("Activation: \(activation == nil ? "inactive" : "active")")
+        if let pause { print("Pause: \(pause)") }
         print("Checkpoint: \(progress.checkpoint ?? "none")")
         print("Last successful run: \(progress.lastSuccessfulRun ?? "none")")
         print("Pending updates: \(pending.count)")
@@ -105,6 +114,10 @@ struct RelayState {
         }
     }
 
+    static func exists(configuration: RelayConfiguration, configPath: String) -> Bool {
+        FileManager.default.fileExists(atPath: stateURL(configuration: configuration, configPath: configPath).path)
+    }
+
     func progress() throws -> RelayProgress {
         let rows = try database.query(
             "SELECT checkpoint, last_successful_run, history_gap FROM relay_state WHERE singleton = 1"
@@ -145,7 +158,7 @@ struct RelayState {
     }
 
     func status() throws -> RelayStatus {
-        var report = try RelayStatus(progress: progress(), pending: pendingUpdates())
+        var report = try RelayStatus(progress: progress(), pending: pendingUpdates(), activation: activation())
         guard try !database.query(
             "SELECT 1 FROM sqlite_schema WHERE name = 'apply_outcomes'", decode: { _ in true }
         ).isEmpty else { return report }
@@ -160,6 +173,31 @@ struct RelayState {
             }
         }
         return report
+    }
+
+    func activation() throws -> String? {
+        guard try !database.query(
+            "SELECT 1 FROM sqlite_schema WHERE name = 'relay_activation'", decode: { _ in true }
+        ).isEmpty else { return nil }
+        return try database.query("SELECT approval FROM relay_activation WHERE singleton = 1") { $0.text(0) }.first ?? nil
+    }
+
+    func activate(from fresh: FreshCheckpoint, approval: String) throws {
+        try database.transaction {
+            try database.execute("""
+                CREATE TABLE IF NOT EXISTS relay_activation (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    approval TEXT NOT NULL
+                );
+                DELETE FROM pending_updates;
+                UPDATE relay_state SET last_successful_run = NULL WHERE singleton = 1;
+                """)
+            try installFreshCheckpoint(fresh, at: nil)
+            try database.run("""
+                INSERT INTO relay_activation (singleton, approval) VALUES (1, ?)
+                ON CONFLICT (singleton) DO UPDATE SET approval = excluded.approval
+                """, [approval])
+        }
     }
 
     func initialize(from fresh: FreshCheckpoint, at date: Date, markRunSuccessful: Bool) throws {

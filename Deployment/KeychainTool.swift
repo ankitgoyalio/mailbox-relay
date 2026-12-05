@@ -119,7 +119,8 @@ enum KeychainTool {
         let directDenied = results.values.allSatisfy { $0 == errSecAuthFailed || $0 == errSecInteractionNotAllowed }
 
         struct Evidence: Encodable {
-            let schemaVersion = 1
+            let schemaVersion = 2
+            let environment = "live"
             let observedAt = Date()
             let deployment: DeploymentStamp
             let uid = getuid()

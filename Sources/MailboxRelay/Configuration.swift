@@ -105,6 +105,11 @@ struct RelayConfiguration: Decodable, Sendable {
     let secondaryEmail: String
     let fixture: FixtureConfiguration?
     let statePath: String?
+    private(set) var sourceFingerprint: String? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case primaryEmail, secondaryEmail, fixture, statePath
+    }
 
     func email(for role: MailboxRole) -> String {
         switch role {
@@ -121,7 +126,7 @@ struct RelayConfiguration: Decodable, Sendable {
             throw RelayFailure("Could not read the configuration file. Check its path and permissions.")
         }
 
-        let configuration: Self
+        var configuration: Self
         do {
             configuration = try JSONDecoder().decode(Self.self, from: data)
         } catch let failure as RelayFailure {
@@ -145,6 +150,7 @@ struct RelayConfiguration: Decodable, Sendable {
         if let path = configuration.statePath, path.isEmpty || path.utf8.contains(0) {
             throw RelayFailure("Configure a valid relay statePath.")
         }
+        configuration.sourceFingerprint = sha256(data)
         return configuration
     }
 }

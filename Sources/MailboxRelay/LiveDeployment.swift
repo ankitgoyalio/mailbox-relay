@@ -8,6 +8,22 @@ enum LiveDeployment {
     static let serviceUser = "_mailboxrelay"
     static let identityDenied = "Live credentials require the dedicated relay service identity. System Keychain lookup was not attempted."
 
+    struct Evidence: Codable {
+        let schemaVersion: Int
+        let environment: String
+        let observedAt: Date
+        let deployment: DeploymentStamp
+        let processID: Int32
+        let serviceUID: UInt32
+        let consoleAtLoginWindow: Bool
+        let verifiedScopes: [String: String]
+        let profilesVerified: Bool
+        let credentialFingerprint: String
+    }
+
+    static let scopes = [MailboxRole.primary.rawValue: GmailScope.metadata.rawValue,
+                         MailboxRole.secondary.rawValue: GmailScope.modify.rawValue]
+
     static func requireServiceIdentity() throws {
         #if os(macOS)
         let uid = getuid()
@@ -29,26 +45,25 @@ enum LiveDeployment {
             throw RelayFailure("Deployment verification requires live Gmail configuration.")
         }
         #if os(macOS)
-        guard getppid() == 1 else {
-            throw RelayFailure("Run deployment verification through the system LaunchDaemon.")
-        }
+        try requireDaemon()
         let headlessAtStart = atLoginWindow()
-        _ = try await GmailAccess.verify(configuration: configuration)
-        let headless = headlessAtStart && atLoginWindow()
-        struct Evidence: Encodable {
-            let schemaVersion = 1
-            let environment = "live"
-            let observedAt = Date()
-            let deployment: DeploymentStamp
-            let processID = getpid()
-            let serviceUID = getuid()
-            let consoleAtLoginWindow: Bool
-            let verifiedScopes = [MailboxRole.primary.rawValue: GmailScope.metadata.rawValue,
-                                  MailboxRole.secondary.rawValue: GmailScope.modify.rawValue]
-            let profilesVerified = true
+        let mailboxes = try await GmailAccess.verify(configuration: configuration)
+        guard let fingerprint = mailboxes.credentialFingerprint else {
+            throw RelayFailure("Deployment verification requires live Gmail grants.")
         }
-        try printEvidence(Evidence(deployment: stamp, consoleAtLoginWindow: headless))
+        let headless = headlessAtStart && atLoginWindow()
+        try printEvidence(Evidence(
+            schemaVersion: 2, environment: "live", observedAt: Date(), deployment: stamp,
+            processID: getpid(), serviceUID: getuid(), consoleAtLoginWindow: headless,
+            verifiedScopes: scopes, profilesVerified: true, credentialFingerprint: fingerprint
+        ))
         #endif
+    }
+
+    static func requireDaemon() throws {
+        guard getppid() == 1 else {
+            throw RelayFailure("Run live scheduled operations through the system LaunchDaemon.")
+        }
     }
 
     #if os(macOS)
@@ -69,10 +84,9 @@ extension DeploymentStamp {
               Bundle.main.executableURL?.path == Self.executablePath else {
             throw RelayFailure("Live evidence requires the installed relay executable and configuration.")
         }
-        do {
-            return try capture()
-        } catch {
-            throw RelayFailure("Could not fingerprint the installed relay deployment and boot session.")
+        guard let stamp = try? capture(), stamp.configurationSHA256 == configuration.sourceFingerprint else {
+            throw RelayFailure("Could not verify the protected relay executable, configuration, LaunchDaemon and boot session.")
         }
+        return stamp
     }
 }
