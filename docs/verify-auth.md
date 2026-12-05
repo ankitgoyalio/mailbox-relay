@@ -4,7 +4,7 @@
 Secondary mailbox. It requires separate grants with exactly
 `https://www.googleapis.com/auth/gmail.metadata` for the Primary mailbox and
 `https://www.googleapis.com/auth/gmail.modify` for the Secondary mailbox.
-It uses two profile reads and reports the configured accounts on success.
+It uses two profile reads and reports both verified roles. Fixture runs also show the configured test addresses.
 
 ```sh
 swift build
@@ -82,5 +82,5 @@ configuration. This is an example of the generated format.
 ```
 
 Use invented tokens in fixtures. The CLI accepts a numeric loopback HTTP origin
-with an explicit port and refuses HTTP redirects. Live authentication requires
-the deployment credential provider and keeps refresh tokens in the System Keychain.
+with an explicit port and refuses HTTP redirects. For live OAuth, Keychain enrollment and post-reboot checks, follow the
+[deployment and validation guide](deployment-validation.md).

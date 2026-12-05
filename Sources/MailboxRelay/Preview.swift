@@ -1,4 +1,20 @@
 struct PreviewReport {
+    struct Summary: Encodable {
+        let primaryReadSecondaryUnread: Int
+        let primaryUnreadSecondaryRead: Int
+        let pairingExceptions: [String: Int]
+    }
+
+    var summary: Summary {
+        Summary(
+            primaryReadSecondaryUnread: primaryRead.count,
+            primaryUnreadSecondaryRead: primaryUnread.count,
+            pairingExceptions: Dictionary(uniqueKeysWithValues: PairingException.allCases.map {
+                ($0.rawValue, exceptions[$0, default: 0])
+            })
+        )
+    }
+
     private struct Pair {
         let primaryID: String
         let secondaryID: String
@@ -11,11 +27,17 @@ struct PreviewReport {
     static func build(using mailboxes: VerifiedMailboxes) async throws -> Self {
         let inventory = try await mailboxes.primary.mailboxInventory()
         let index = try PrimaryIdentityIndex(inventory: inventory)
+        return try await build(inventory: inventory, index: index, secondary: mailboxes.secondary)
+    }
+
+    static func build(
+        inventory: [GmailMessageMetadata], index: PrimaryIdentityIndex, secondary: GmailClient
+    ) async throws -> Self {
         var report = Self()
 
         for primary in inventory.sorted(by: { $0.id < $1.id }) {
             switch try await MessagePairing.resolve(
-                primary: primary, primaryIDs: index.gmailIDs(for:), secondary: mailboxes.secondary
+                primary: primary, primaryIDs: index.gmailIDs(for:), secondary: secondary
             ) {
             case .skipped(let reason):
                 report.exceptions[reason, default: 0] += 1

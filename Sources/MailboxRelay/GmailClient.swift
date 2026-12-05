@@ -88,31 +88,17 @@ struct VerifiedMailboxes: Sendable {
 }
 
 enum GmailAccess {
-    static func verify(
-        configuration: RelayConfiguration,
-        grantProvider: (any GmailGrantProvider)? = nil
-    ) async throws -> VerifiedMailboxes {
+    static func verify(configuration: RelayConfiguration) async throws -> VerifiedMailboxes {
         let provider: any GmailGrantProvider
         let baseURL: URL
-        let sessionConfiguration = URLSessionConfiguration.ephemeral
-        sessionConfiguration.timeoutIntervalForRequest = 30
-        sessionConfiguration.httpShouldSetCookies = false
-        sessionConfiguration.urlCredentialStorage = nil
+        let session = readOnlySession()
         if let fixture = configuration.fixture {
             provider = fixture
             baseURL = fixture.baseURL
-            sessionConfiguration.connectionProxyDictionary = [
-                "HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
-                "ProxyAutoConfigEnable": 0, "ProxyAutoDiscoveryEnable": 0,
-            ]
         } else {
-            guard let grantProvider else {
-                throw RelayFailure("Live Gmail authentication requires a configured credential provider.")
-            }
-            provider = grantProvider
+            provider = try GoogleRefresh(session: session)
             baseURL = URL(string: "https://gmail.googleapis.com")!
         }
-        let session = URLSession(configuration: sessionConfiguration, delegate: RejectRedirects(), delegateQueue: nil)
 
         let primaryGrant = try await checkedGrant(from: provider, for: .primary)
         let secondaryGrant = try await checkedGrant(from: provider, for: .secondary)
@@ -134,6 +120,18 @@ enum GmailAccess {
             primary: primary, secondary: secondary,
             primaryProfile: primaryProfile, secondaryProfile: secondaryProfile
         )
+    }
+
+    private static func readOnlySession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 30
+        configuration.httpShouldSetCookies = false
+        configuration.urlCredentialStorage = nil
+        configuration.connectionProxyDictionary = [
+            "HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
+            "ProxyAutoConfigEnable": 0, "ProxyAutoDiscoveryEnable": 0,
+        ]
+        return URLSession(configuration: configuration, delegate: RejectRedirects(), delegateQueue: nil)
     }
 
     private static func checkedGrant(from provider: any GmailGrantProvider, for role: MailboxRole) async throws -> GmailGrant {
@@ -163,7 +161,8 @@ enum GmailAccess {
     private static func checkProfile(_ profile: GmailProfile, role: MailboxRole, configuration: RelayConfiguration) throws {
         let expectedEmail = configuration.email(for: role)
         guard matches(profile, email: expectedEmail) else {
-            throw RelayFailure("The \(role.name) grant does not match configured account \(expectedEmail). Check which account authorized this grant.")
+            let account = configuration.fixture == nil ? "" : " \(expectedEmail)"
+            throw RelayFailure("The \(role.name) grant does not match configured account\(account). Check which account authorized this grant.")
         }
     }
 }
