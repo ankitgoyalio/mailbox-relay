@@ -11,6 +11,24 @@ swift build
 .build/debug/mailbox-relay --config /path/to/relay.json verify-auth
 ```
 
+## Preview read-status mismatches
+
+```sh
+.build/debug/mailbox-relay --config /path/to/relay.json preview
+```
+
+The preview verifies both grants, inventories Primary mailbox metadata in a
+temporary SQLite database, and checks Secondary mailbox search results against
+their Message-ID headers. It prints both mismatch directions by Gmail message ID
+and summarizes skipped pairs. Archived messages are eligible. Messages in Spam
+and Trash count toward uniqueness and are excluded from mismatch rows.
+
+Pairing uses a single bracketed Message-ID with case preserved. The preview
+counts obsolete forms and IDs outside the supported Gmail search syntax as
+unusable. It reads mailbox metadata and leaves the relay queue untouched.
+
+## Integration tests
+
 Run the CLI integration tests with Python 3.10 or newer from the repository root.
 
 ```sh

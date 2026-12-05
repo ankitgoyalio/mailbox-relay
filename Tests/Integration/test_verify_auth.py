@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fake_gmail import Request, Response, fake_gmail
+from fake_gmail import PROFILE_PATH, Request, Response, fake_gmail, profiles
 from relay_cli import (
     PRIMARY_EMAIL,
     PRIMARY_TOKEN,
@@ -13,19 +13,6 @@ from relay_cli import (
     run_relay,
     write_configuration,
 )
-
-
-PROFILE_PATH = "/gmail/v1/users/me/profile"
-
-
-def profiles(request):
-    match request.authorization:
-        case "Bearer primary-fixture-token":
-            return Response(200, {"emailAddress": PRIMARY_EMAIL, "historyId": "100"})
-        case "Bearer secondary-fixture-token":
-            return Response(200, {"emailAddress": SECONDARY_EMAIL, "historyId": "50"})
-        case _:
-            return Response(401, {"error": "unknown grant"})
 
 
 class VerifyAuthTests(unittest.TestCase):
