@@ -5,6 +5,11 @@ import Security
 // Build separately from the relay. This executable must not be on either item's ACL.
 @main
 enum KeychainTool {
+    private struct Enrollment: Decodable {
+        let primary: [String: String]
+        let secondary: [String: String]
+    }
+
     private enum Failure: Error {
         case usage, input, probe
     }
@@ -21,19 +26,29 @@ enum KeychainTool {
             switch arguments.first {
             case "enroll" where arguments.count == 2 && KeychainProbe.accounts.contains(arguments[1]) &&
                 getuid() == 0 && geteuid() == 0:
-                try enroll(account: arguments[1])
+                let credential = [
+                    "clientID": try readSecret("OAuth client ID: "),
+                    "clientSecret": try readSecret("OAuth client secret: "),
+                    "refreshToken": try readSecret("OAuth refresh token: "),
+                ]
+                _ = try enroll(account: arguments[1], credential: credential)
+                print("Enrolled the \(arguments[1]) item in the System Keychain.")
+            case "enroll-pair" where arguments.count == 1 && getuid() == 0 && geteuid() == 0:
+                try enrollPair()
+            case "enroll-login-pair" where arguments.count == 2 && getuid() != 0 && getuid() == geteuid():
+                try enrollPair(loginExecutable: arguments[1])
             case "probe" where arguments.count == 1 && getuid() != 0 && getuid() == geteuid():
                 try probe()
             default:
                 throw Failure.usage
             }
         } catch let failure as SystemKeychain.Failure {
-            FileHandle.standardError.write(Data("System Keychain operation failed (Security status \(failure.status)).\n".utf8))
+            FileHandle.standardError.write(Data("Keychain operation failed (Security status \(failure.status)).\n".utf8))
             exit(1)
         } catch {
             let message = switch error {
             case Failure.usage: "Run enroll primary or enroll secondary as root, or probe as the digest identity."
-            case Failure.input: "Credential entry failed. A nonempty value from a terminal is required."
+            case Failure.input: "Credential entry failed. Check the enrollment input."
             default: "Credential denial could not be established. Review the probe results."
             }
             FileHandle.standardError.write(Data("\(message)\n".utf8))
@@ -41,12 +56,38 @@ enum KeychainTool {
         }
     }
 
-    private static func enroll(account: String) throws {
-        let keychain = try SystemKeychain.openWithoutInteraction()
+    private static func enrollPair(loginExecutable: String? = nil) throws {
+        let input = FileHandle.standardInput
+        var data = Data()
+        while let chunk = try input.read(upToCount: 4096), !chunk.isEmpty {
+            data.append(chunk)
+            guard data.count <= 16_384 else { throw Failure.input }
+        }
+        guard let pair = try? JSONDecoder().decode(Enrollment.self, from: data),
+              pair.primary["refreshToken"] != pair.secondary["refreshToken"] else { throw Failure.input }
+        let primary = try enroll(account: "primary", credential: pair.primary, loginExecutable: loginExecutable)
+        do {
+            _ = try enroll(account: "secondary", credential: pair.secondary, loginExecutable: loginExecutable)
+        } catch {
+            try SystemKeychain.check(SecItemDelete([kSecValuePersistentRef as String: primary] as CFDictionary))
+            throw error
+        }
+        print(loginExecutable == nil ? "Enrolled both grants in the System Keychain."
+              : "Enrolled both grants in the login Keychain.")
+    }
+
+    private static func enroll(
+        account: String, credential: [String: String], loginExecutable: String? = nil
+    ) throws -> Data {
+        guard Set(credential.keys) == ["clientID", "clientSecret", "refreshToken"],
+              credential.values.allSatisfy({ !$0.isEmpty }) else { throw Failure.input }
+        let login = loginExecutable != nil
+        let keychain = try SystemKeychain.openWithoutInteraction(login: login)
         var application: SecTrustedApplication?
-        try SystemKeychain.check(SecTrustedApplicationCreateFromPath(DeploymentStamp.executablePath, &application))
+        try SystemKeychain.check(SecTrustedApplicationCreateFromPath(loginExecutable ?? DeploymentStamp.executablePath, &application))
         guard let application else { throw SystemKeychain.Failure(status: errSecInvalidItemRef) }
-        let label = "\(SystemKeychain.service).\(account)" as CFString
+        let service = SystemKeychain.itemService(login: login)
+        let label = "\(service).\(account)" as CFString
         let trusted = [application] as CFArray
         var access: SecAccess?
         try SystemKeychain.check(SecAccessCreate(label, trusted, &access))
@@ -59,21 +100,19 @@ enum KeychainTool {
             ))
         }
 
-        let credential = [
-            "clientID": try readSecret("OAuth client ID: "),
-            "clientSecret": try readSecret("OAuth client secret: "),
-            "refreshToken": try readSecret("OAuth refresh token: "),
-        ]
         let item: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: SystemKeychain.service,
+            kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrAccess as String: access,
             kSecUseKeychain as String: keychain,
             kSecValueData as String: try JSONEncoder().encode(credential),
+            kSecReturnPersistentRef as String: true,
         ]
-        try SystemKeychain.check(SecItemAdd(item as CFDictionary, nil))
-        print("Enrolled the \(account) item in the System Keychain.")
+        var reference: CFTypeRef?
+        try SystemKeychain.check(SecItemAdd(item as CFDictionary, &reference))
+        guard let reference = reference as? Data else { throw SystemKeychain.Failure(status: errSecInvalidItemRef) }
+        return reference
     }
 
     private static func readSecret(_ prompt: String) throws -> String {

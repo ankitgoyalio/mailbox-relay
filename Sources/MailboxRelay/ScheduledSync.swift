@@ -46,7 +46,11 @@ enum ScheduledSync {
         if configuration.fixture != nil {
             try requireFixturePaths(configPath)
         } else {
-            try LiveDeployment.requireServiceIdentity()
+            if configuration.runAtLogin == true {
+                try LoginDeployment.requireDesktopUser()
+            } else {
+                try LiveDeployment.requireServiceIdentity()
+            }
             try LiveDeployment.requireDaemon()
         }
         try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, createState in
@@ -157,7 +161,8 @@ enum ScheduledSync {
     }
 
     private static func requireFixturePaths(_ configPath: String) throws {
-        guard URL(fileURLWithPath: configPath).resolvingSymlinksInPath().path != DeploymentStamp.configPath else {
+        let path = URL(fileURLWithPath: configPath).resolvingSymlinksInPath().path
+        guard path != DeploymentStamp.configPath, path != LoginDeployment.configPath else {
             throw RelayFailure("The installed deployment configuration requires live Gmail.")
         }
     }

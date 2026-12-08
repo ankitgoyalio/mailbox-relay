@@ -8,88 +8,59 @@ POST. The existing forwarding filters continue to control delivery.
 
 ## Prepare the Mac mini
 
-Run these steps as the host owner on the intended deployment host. Confirm the
-digest agents' real execution identities before creating the service user.
-Create a dedicated, hidden local user and private primary group, both named
-`_mailboxrelay`. Choose an unused local numeric ID below 500 for each. The
-account needs no password login, admin membership, SSH access, or writable home.
-Use a different UID from every digest agent and verify that none can assume the
-relay UID or modify the deployment as root.
+Run setup from the checkout on the intended Mac. In step 3, setup builds and
+signs the relay and Keychain helper, creates the dedicated `_mailboxrelay`
+service account, and installs the system files. macOS may ask for your Mac
+administrator password to make those changes and later to save the Gmail
+grants in the System Keychain. Google consent happens separately in your
+browser.
 
-For example, after verifying that the name and chosen IDs are unused in
-Directory Services, set the IDs in Fish and create the records.
+Setup reuses a protected installation with the same mailbox addresses.
+It preserves existing binaries, configuration, evidence and credentials.
+You can retry an interrupted installation to create missing files. Setup
+stops if a path has unexpected permissions, the account configuration
+differs, or only one Keychain item exists. Review the specific error before
+changing any existing installation.
 
-```fish
-set relay_uid REPLACE_WITH_UNUSED_UID
-set relay_gid REPLACE_WITH_UNUSED_GID
-sudo dscl . -create /Groups/_mailboxrelay
-sudo dscl . -create /Groups/_mailboxrelay PrimaryGroupID $relay_gid
-sudo dscl . -create /Users/_mailboxrelay
-sudo dscl . -create /Users/_mailboxrelay UniqueID $relay_uid
-sudo dscl . -create /Users/_mailboxrelay PrimaryGroupID $relay_gid
-sudo dscl . -create /Users/_mailboxrelay IsHidden 1
-sudo dscl . -create /Users/_mailboxrelay UserShell /usr/bin/false
-sudo dscl . -create /Users/_mailboxrelay NFSHomeDirectory /var/empty
-sudo dscl . -create /Users/_mailboxrelay Password '*'
-id _mailboxrelay
-```
-
-Build and sign the release executable before creating the Keychain ACL. Use
-the built-in hardened runtime with a release signature. The commands below use
-an ad hoc signature for this single-host install. Verify the signature after
-installing. Enroll the items against the final installed executable.
-
-```fish
-swift build -c release
-swiftc -O -o .build/mailbox-relay-keychain Deployment/KeychainTool.swift Sources/MailboxRelay/SystemKeychain.swift Sources/MailboxRelay/DeploymentStamp.swift
-codesign --force --options runtime --sign - .build/release/mailbox-relay
-codesign --force --options runtime --sign - .build/mailbox-relay-keychain
-plutil -lint Deployment/io.ankitgoyal.mailbox-relay.plist
-
-sudo install -d -o root -g wheel -m 0755 /Library/MailboxRelay
-sudo install -o root -g wheel -m 0755 .build/release/mailbox-relay /Library/MailboxRelay/mailbox-relay
-sudo install -o root -g wheel -m 0755 .build/mailbox-relay-keychain /Library/MailboxRelay/mailbox-relay-keychain
-sudo install -o root -g wheel -m 0644 Deployment/relay.example.json /Library/MailboxRelay/relay.json
-sudo install -d -o _mailboxrelay -g _mailboxrelay -m 0700 /var/db/mailbox-relay
-sudo install -d -o root -g _mailboxrelay -m 0750 /var/log/mailbox-relay
-sudo touch /var/log/mailbox-relay/validation.jsonl /var/log/mailbox-relay/validation.err
-sudo chown _mailboxrelay:_mailboxrelay /var/log/mailbox-relay/validation.jsonl /var/log/mailbox-relay/validation.err
-sudo chmod 0600 /var/log/mailbox-relay/validation.jsonl /var/log/mailbox-relay/validation.err
-sudo install -d -o root -g wheel -m 0700 /var/db/mailbox-relay-evidence
-codesign --verify --strict /Library/MailboxRelay/mailbox-relay
-```
-
-Edit the installed config as root with the two distinct Gmail addresses. The
-config is readable by the digest identity so the relay can demonstrate that
-it rejects that identity before Keychain lookup. Put only addresses and the
-state path in it. Check owners, modes, ACLs and parent directories so the
-digest cannot replace the binaries, config, daemon or evidence. The relay
-requires these installed files and their parent directories to be root-owned,
-without group or world write access or extended ACLs. Run the install
-commands for a fresh deployment. During updates, preserve the config and
-evidence and repeat validation for the replacement deployment.
+Confirm that any digest execution identity on the Mac cannot assume the
+relay UID or modify the deployment as root. The relay service account does
+not need password login, admin membership, SSH access, or a writable home.
 
 ## Enroll separate OAuth grants
 
-Enable the Gmail API and use a Google OAuth app that can serve both accounts
-and issue durable refresh tokens. Use an Internal app only when both accounts
-are eligible for it. Otherwise use a production OAuth app with any applicable
-Google and Workspace approvals. External Testing grants for Gmail scopes
-expire in seven days. Record the app type and publishing status without
-recording any OAuth credential. [Google OAuth 2.0](https://developers.google.com/identity/protocols/oauth2#expiration)
+Run the setup wizard from the checkout before enrolling either grant.
 
-Use a trusted local OAuth client under your control. For a desktop client,
-use Google's authorization-code flow with a loopback redirect, state
-validation, and PKCE. Request offline access, use consent for each account,
-and omit incremental authorization. Request only
-`https://www.googleapis.com/auth/gmail.metadata` for Primary and only
-`https://www.googleapis.com/auth/gmail.modify` for Secondary. Exchange the
-code at Google's HTTPS token endpoint and keep each refresh token and its
-issuing client credentials local. [Google OAuth for Desktop Apps](https://developers.google.com/identity/protocols/oauth2/native-app)
+```sh
+swift run mailbox-relay setup
+```
 
-Enter each credential at the helper's hidden terminal prompts. Keep the
-values out of arguments, environment variables, transcripts, source control
-and shared clipboard history. The helper creates separate items in
+Sign in to both Gmail accounts in the same browser and enter their addresses.
+Each step shows the full URLs to open or copy. Check the account and project
+shown by the console before making changes. Press Ctrl+C to quit.
+
+Open each mailbox's Personal mode link as that mailbox,
+then create or select its own Personal mode Google Cloud project and download
+its Desktop client JSON. Only the Google Account that created the Personal
+app can authorize it. Personal mode grants avoid the seven-day Testing
+expiry. Workspace administrator restrictions can still apply. Use a new
+Personal project if your existing project is already Internal or External
+and you want to move to Personal mode. [Google Auth Platform Personal mode](https://support.google.com/cloud/answer/15544987)
+
+Enable Gmail API in each project and keep the Desktop client JSON files
+private on the Mac. At setup's file prompts, enter the paths to the two JSON
+downloads. Setup reads the project IDs from the files and prints links to
+the matching Gmail API pages. Record that both apps use Personal mode.
+
+At step 3, press Enter to prepare the Mac and authorize, or type `later` to
+finish Google Cloud configuration without installing the relay. Open each
+consent link on the same Mac. Setup verifies both accounts and scopes before
+enrolling the grants, then verifies the installed grants as the relay service
+account. It requests `gmail.metadata` for
+Primary and `gmail.modify` for Secondary using Google's desktop OAuth flow
+with a loopback callback, PKCE, and offline access.
+[Google OAuth for Desktop Apps](https://developers.google.com/identity/protocols/oauth2/native-app)
+
+The installed helper creates separate items in
 `/Library/Keychains/System.keychain`, with accounts `primary` and
 `secondary` under service `io.ankitgoyal.mailbox-relay.oauth`. It restricts
 decryption to the installed relay binary and rejects duplicate items. The
@@ -99,12 +70,12 @@ intentional changes to existing items. A binary replacement or credential
 rotation requires rechecking the ACLs and repeating validation.
 [Apple guidance for system daemon Keychains](https://developer.apple.com/documentation/technotes/tn3137-on-mac-keychains)
 
-```fish
-sudo /Library/MailboxRelay/mailbox-relay-keychain enroll primary
-sudo /Library/MailboxRelay/mailbox-relay-keychain enroll secondary
+Setup loads the LaunchDaemon for read-only validation on a fresh deployment.
+It leaves an already loaded job alone. If it finds an existing checkpoint,
+custom state path, or approval file, review the relay state before starting
+the job. Use these commands to check the deployment.
 
-sudo install -o root -g wheel -m 0644 Deployment/io.ankitgoyal.mailbox-relay.plist /Library/LaunchDaemons/io.ankitgoyal.mailbox-relay.plist
-sudo launchctl bootstrap system /Library/LaunchDaemons/io.ankitgoyal.mailbox-relay.plist
+```fish
 sudo launchctl print system/io.ankitgoyal.mailbox-relay
 sudo tail -n 1 /var/log/mailbox-relay/validation.jsonl
 sysctl -n kern.bootsessionuuid
@@ -133,7 +104,8 @@ sudo launchctl print system/io.ankitgoyal.mailbox-relay
 sudo tail -n 1 /var/log/mailbox-relay/validation.jsonl
 ```
 
-From each digest agent's actual execution context, run the probe below.
+For a digest agent that can execute on the relay Mac, run the probe below
+from its actual execution context.
 Preserve the execution UID and security session used by the normal digest
 launcher. A shell under a different UID or in a different security session
 cannot establish denial for that agent.
@@ -150,6 +122,12 @@ Security errors as inconclusive. Correlate with successful reads by the
 daemon on the same boot to distinguish denial from a locked Keychain.
 Record the mapping from digest context to probed UID. Keep any pre-login
 daemon record before starting a desktop session for the mailbox checks.
+
+For a cloud-only digest context, confirm that it uses a separate Gmail
+connection, has no execution path or login access to the relay Mac, and has
+no copy of the relay's OAuth credentials. Record the operator's confirmation
+of those three conditions. If the digest can execute on the Mac, require the
+local probe from its actual execution context.
 
 ## Validate known delivery paths and transitions
 
@@ -203,8 +181,9 @@ observed pairing results.
 
 Copy the redacted JSON records into the root-only evidence directory
 `/var/db/mailbox-relay-evidence`. Retain the successful post-reboot job record,
-one probe record per digest context, the live mailbox validation report, and
-the ambiguity test outcome. Record the reviewed Git commit, prior boot UUID,
+one probe record per local digest context, the live mailbox validation report,
+and the ambiguity test outcome. Record cloud digest confirmations, the
+reviewed Git commit, prior boot UUID,
 job verification, confirmed delivery paths, known actions, durable grant
 configuration, and preview review as operator observations. Keep the sample
 plan, raw headers, Gmail message IDs, history IDs and account addresses out
@@ -234,9 +213,13 @@ has these fields.
 | `observations` | The operator's observations described below |
 
 In `observations`, set `priorBootSession` to the recorded boot UUID from before
-the reboot. Set `digestContexts` to an object mapping every probed digest context
-name to its numeric UID. Record each of these checks as `true` only after it has
-been completed.
+the reboot. Set `digestContexts` to an object mapping every local digest
+context name to its probed numeric UID. Set `cloudDigestContexts` to an object
+mapping every cloud-only digest context name to its operator confirmations
+`usesSeparateGmailConnection`, `hasNoRelayHostAccess`, and
+`hasNoRelayCredentials`. Each must be `true`. For a cloud-only deployment,
+use empty objects for `digestContexts` and `digestProbes`. Record each of
+these checks as `true` only after it has been completed.
 
 - `launchDaemonVerified` and `noDesktopLoginBeforeVerification`
 - `durableGrantsVerified`
@@ -267,3 +250,38 @@ deployment changes that must wait for all in-flight requests to finish. Repeat
 validation and approve again after replacing the binary, changing the
 configuration or LaunchDaemon, rotating grants, or changing digest execution
 identities. For a History gap, follow the [recovery guide](history-gap-recovery.md).
+## Run at desktop login with Homebrew
+
+Use the Homebrew service when the relay should run in the Mac account's desktop
+session. It uses separate items in that account's login Keychain. The operator
+signs in to the desktop after a reboot before the relay can resume.
+
+Build and sign the relay and the Keychain helper with a stable signing identity.
+Use different signing identifiers for the two executables. Then run the installer
+as the signed-in desktop account, using the existing configuration as the source
+of the two mailbox addresses.
+
+```fish
+/bin/bash Deployment/install-login-service.sh /path/to/signed/binaries /path/to/existing/relay.json
+```
+
+The installer creates a private configuration and state directory in the
+account's Library and starts a Homebrew LaunchAgent. It installs a local
+formula using the signed binaries and their archive checksum.
+
+Authorize the two Gmail accounts from a terminal. For an SSH terminal, forward
+the same loopback port on the client and the Mac, then use `--callback-port` with
+that port. Open the two consent URLs in the client browser.
+
+```fish
+mailbox-relay enroll-login /path/to/primary.json /path/to/secondary.json
+```
+
+Verify both profiles in `~/Library/Application Support/MailboxRelay/validation.jsonl`
+from the Homebrew service before running the mailbox validation. Use the matching
+login-mode authentication record and full mailbox report to prepare the private
+approval file in that same directory. Use `launchAgentVerified: true` in the
+observations. The authentication record must identify the logged-in account and
+its LaunchAgent. The cloud digest confirmations and explicit activation still
+apply. Run the approval and status commands as the desktop account with
+`--config "$HOME/Library/Application Support/MailboxRelay/relay.json"`.

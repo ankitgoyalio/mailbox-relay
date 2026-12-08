@@ -6,5 +6,8 @@ let package = Package(
     name: "MailboxRelay",
     platforms: [.macOS(.v13)],
     products: [.executable(name: "mailbox-relay", targets: ["MailboxRelay"])],
-    targets: [.executableTarget(name: "MailboxRelay")]
+    targets: [
+        .executableTarget(name: "MailboxRelay"),
+        .testTarget(name: "MailboxRelayTests", dependencies: ["MailboxRelay"]),
+    ]
 )

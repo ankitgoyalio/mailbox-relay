@@ -74,6 +74,14 @@ struct MailboxValidation {
             throw RelayFailure("Validation history expired. Capture a new validation checkpoint and repeat the known actions.")
         }
 
+        // Take one exact-header inventory per mailbox, including Spam and Trash.
+        // Reuse the Secondary snapshot for the samples and the mismatch preview.
+        let secondaryInventory = try await mailboxes.secondary.mailboxInventory()
+        let secondaryByIdentity = secondaryInventory.reduce(into: [String: [GmailMessageMetadata]]()) { index, message in
+            if case .valid(let identity) = message.identityHeader {
+                index[identity.value, default: []].append(message)
+            }
+        }
         let inventory = try await mailboxes.primary.mailboxInventory()
         let index = try PrimaryIdentityIndex(inventory: inventory)
         let inventoryByID = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0) })
@@ -81,7 +89,7 @@ struct MailboxValidation {
         var forwarded: String?
         for (path, sample) in plan.samples {
             let (match, primaryID) = try await check(
-                sample, inventoryByID: inventoryByID, index: index, secondary: mailboxes.secondary
+                sample, inventoryByID: inventoryByID, index: index, secondaryByIdentity: secondaryByIdentity
             )
             matches[path] = match
             if path == DeliveryPath.forwarded.rawValue { forwarded = primaryID }
@@ -98,7 +106,9 @@ struct MailboxValidation {
                 break
             }
         }
-        let preview = try await PreviewReport.build(inventory: inventory, index: index, secondary: mailboxes.secondary)
+        let preview = try await PreviewReport.build(inventory: inventory, index: index) { identity in
+            secondaryByIdentity[identity.value] ?? []
+        }
         let passed = matches.values.allSatisfy(\.paired) && !changedMembership && transitions == ["read", "unread"]
         try printEvidence(Report(
             schemaVersion: 2,
@@ -120,7 +130,7 @@ struct MailboxValidation {
         _ sample: Sample,
         inventoryByID: [String: GmailMessageMetadata],
         index: PrimaryIdentityIndex,
-        secondary: GmailClient
+        secondaryByIdentity: [String: [GmailMessageMetadata]]
     ) async throws -> (Match, String?) {
         guard let identity = MessageIdentity(headerValue: sample.primaryMessageID),
               MessageIdentity(headerValue: sample.secondaryMessageID) == identity else {
@@ -128,7 +138,7 @@ struct MailboxValidation {
         }
 
         let primaryMatches = try index.gmailIDs(for: identity)
-        let secondaryMatches = try await secondary.exactMatches(for: identity)
+        let secondaryMatches = secondaryByIdentity[identity.value] ?? []
         let primary = primaryMatches.first.flatMap { inventoryByID[$0] }
         let outcome: String
         if primaryMatches.count > 1 || secondaryMatches.count > 1 {

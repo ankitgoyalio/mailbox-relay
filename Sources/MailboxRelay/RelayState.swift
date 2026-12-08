@@ -11,7 +11,7 @@ struct StateBinding {
         secondaryEmail = configuration.secondaryEmail.lowercased()
         service = configuration.fixture.map {
             "fixture:\($0.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")))"
-        } ?? "live"
+        } ?? (configuration.runAtLogin == true ? "live:login" : "live")
     }
 
     var fingerprint: String {

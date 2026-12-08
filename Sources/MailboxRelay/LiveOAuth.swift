@@ -24,17 +24,22 @@ struct GoogleRefresh: GmailGrantProvider {
     private let session: URLSession
     let credentialFingerprint: String
 
-    init(session: URLSession) throws {
-        try LiveDeployment.requireServiceIdentity()
+    init(session: URLSession, login: Bool = false) throws {
+        if login {
+            try LoginDeployment.requireDesktopUser()
+        } else {
+            try LiveDeployment.requireServiceIdentity()
+        }
         #if os(macOS)
+        let keychainName = login ? "login Keychain" : "System Keychain"
         let keychain: SecKeychain
         do {
-            keychain = try SystemKeychain.openWithoutInteraction()
+            keychain = try SystemKeychain.openWithoutInteraction(login: login)
         } catch let failure as SystemKeychain.Failure {
-            throw RelayFailure("Could not open the System Keychain noninteractively (Security status \(failure.status)).")
+            throw RelayFailure("Could not open the \(keychainName) noninteractively (Security status \(failure.status)).")
         }
-        primary = try Self.load(.primary, from: keychain)
-        secondary = try Self.load(.secondary, from: keychain)
+        primary = try Self.load(.primary, from: keychain, login: login, keychainName: keychainName)
+        secondary = try Self.load(.secondary, from: keychain, login: login, keychainName: keychainName)
         guard primary.refreshToken != secondary.refreshToken else {
             throw RelayFailure("The Primary mailbox and Secondary mailbox require separate refresh tokens.")
         }
@@ -48,16 +53,18 @@ struct GoogleRefresh: GmailGrantProvider {
     }
 
     #if os(macOS)
-    private static func load(_ role: MailboxRole, from keychain: SecKeychain) throws -> Credential {
+    private static func load(
+        _ role: MailboxRole, from keychain: SecKeychain, login: Bool, keychainName: String
+    ) throws -> Credential {
         let data: Data
         do {
-            data = try SystemKeychain.read(account: role.rawValue, in: keychain)
+            data = try SystemKeychain.read(account: role.rawValue, in: keychain, login: login)
         } catch let failure as SystemKeychain.Failure {
-            throw RelayFailure("Could not read the System Keychain item for the \(role.name) (Security status \(failure.status)).")
+            throw RelayFailure("Could not read the \(keychainName) item for the \(role.name) (Security status \(failure.status)).")
         }
         guard let credential = try? JSONDecoder().decode(Credential.self, from: data),
               !credential.clientID.isEmpty, !credential.clientSecret.isEmpty, !credential.refreshToken.isEmpty else {
-            throw RelayFailure("Invalid System Keychain credential for the \(role.name).")
+            throw RelayFailure("Invalid \(keychainName) credential for the \(role.name).")
         }
         return credential
     }

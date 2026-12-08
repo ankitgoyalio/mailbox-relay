@@ -105,10 +105,11 @@ struct RelayConfiguration: Decodable, Sendable {
     let secondaryEmail: String
     let fixture: FixtureConfiguration?
     let statePath: String?
+    let runAtLogin: Bool?
     private(set) var sourceFingerprint: String? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case primaryEmail, secondaryEmail, fixture, statePath
+        case primaryEmail, secondaryEmail, fixture, statePath, runAtLogin
     }
 
     func email(for role: MailboxRole) -> String {
@@ -135,22 +136,25 @@ struct RelayConfiguration: Decodable, Sendable {
             throw RelayFailure("Invalid configuration. Check primaryEmail, secondaryEmail, statePath, and the fixture grant fields.")
         }
 
-        for role in MailboxRole.allCases {
-            let email = configuration.email(for: role)
-            let parts = email.split(separator: "@", omittingEmptySubsequences: false)
-            guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty }),
-                  email.utf8.allSatisfy({ (33...126).contains($0) }) else {
-                throw RelayFailure("Configure a valid email address for the \(role.name).")
-            }
-        }
-        guard configuration.primaryEmail.caseInsensitiveCompare(configuration.secondaryEmail) != .orderedSame else {
-            throw RelayFailure("Configure distinct email addresses for the Primary mailbox and Secondary mailbox.")
-        }
+        try validateMailboxAddresses(primary: configuration.primaryEmail, secondary: configuration.secondaryEmail)
 
         if let path = configuration.statePath, path.isEmpty || path.utf8.contains(0) {
             throw RelayFailure("Configure a valid relay statePath.")
         }
         configuration.sourceFingerprint = sha256(data)
         return configuration
+    }
+
+    static func validateMailboxAddresses(primary: String, secondary: String) throws {
+        for (role, email) in [(MailboxRole.primary, primary), (.secondary, secondary)] {
+            let parts = email.split(separator: "@", omittingEmptySubsequences: false)
+            guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty }),
+                  email.utf8.allSatisfy({ (33...126).contains($0) }) else {
+                throw RelayFailure("Configure a valid email address for the \(role.name).")
+            }
+        }
+        guard primary.caseInsensitiveCompare(secondary) != .orderedSame else {
+            throw RelayFailure("Configure distinct email addresses for the Primary mailbox and Secondary mailbox.")
+        }
     }
 }

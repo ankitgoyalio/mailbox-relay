@@ -22,14 +22,8 @@ class ReadOnlyValidationTests(unittest.TestCase):
             message("secondary-directWithFilter", third_match),
         ]
 
-        searches = {
-            "forwarded@example.test": [["secondary-forwarded"]],
-            "direct@example.test": [["secondary-directWithoutFilter"]],
-            "direct-with-filter@example.test": [["secondary-directWithFilter"]],
-        }
         if ambiguous:
             secondary.append(message("secondary-duplicate", "<direct@example.test>", "TRASH"))
-            searches["direct@example.test"].append(["secondary-duplicate"])
 
         class ValidationMailboxes(Mailboxes):
             def respond(self, request):
@@ -40,7 +34,10 @@ class ReadOnlyValidationTests(unittest.TestCase):
                 return super().respond(request)
 
         self_test = self
-        mailboxes = ValidationMailboxes(primary, secondary, [[item["id"] for item in primary]], searches)
+        mailboxes = ValidationMailboxes(
+            primary, secondary, [[item["id"] for item in primary]], {},
+            secondary_pages=[[item["id"] for item in secondary]],
+        )
         with tempfile.TemporaryDirectory() as folder, fake_gmail(mailboxes.respond) as (base_url, requests):
             path = write_configuration(Path(folder) / "relay.json", fixture_configuration(base_url))
             samples = Path(folder) / "samples.json"
@@ -55,6 +52,7 @@ class ReadOnlyValidationTests(unittest.TestCase):
             result = run_relay(path, "validate-mailboxes", samples)
             self.assertEqual(sorted(file.name for file in Path(folder).iterdir()), ["relay.json", "samples.json"])
         self.assertTrue(all(request.method == "GET" and not request.body for request in requests))
+        self.assertFalse(any("q" in parse_qs(urlsplit(request.path).query) for request in requests))
         return result
 
     @staticmethod
@@ -94,7 +92,7 @@ class ReadOnlyValidationTests(unittest.TestCase):
         self.assertEqual(report["forwardedTransitions"], ["unread"])
         self.assertTrue(report["forwardedExampleChangedMembership"])
 
-    def test_rejects_a_gmail_search_result_with_a_different_header(self):
+    def test_rejects_a_secondary_message_with_a_different_header(self):
         result = self.validate(
             [self.event(101, "labelsRemoved"), self.event(108, "labelsAdded")],
             third_match="<Direct-with-filter@example.test>",

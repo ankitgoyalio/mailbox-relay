@@ -137,7 +137,7 @@ extension GmailClient {
     }
 
     func mailboxInventory() async throws -> [GmailMessageMetadata] {
-        try await metadataForListedMessages()
+        try await metadataForListedMessages(concurrent: true)
     }
 
     func exactMatches(for identity: MessageIdentity) async throws -> [GmailMessageMetadata] {
@@ -151,7 +151,9 @@ extension GmailClient {
         }
     }
 
-    private func metadataForListedMessages(search: String? = nil) async throws -> [GmailMessageMetadata] {
+    private func metadataForListedMessages(
+        search: String? = nil, concurrent: Bool = false
+    ) async throws -> [GmailMessageMetadata] {
         var query = [
             URLQueryItem(name: "includeSpamTrash", value: "true"),
             URLQueryItem(name: "maxResults", value: "500"),
@@ -174,13 +176,40 @@ extension GmailClient {
                 pageQuery.append(URLQueryItem(name: "pageToken", value: nextPageToken))
             }
             let page: GmailMessagePage = try await get("messages", query: pageQuery)
-            for entry in page.messages ?? [] where seenIDs.insert(entry.id).inserted {
-                if let message = try await messageMetadata(id: entry.id) {
-                    messages.append(message)
+            let ids = (page.messages ?? []).map(\.id).filter { seenIDs.insert($0).inserted }
+            if concurrent {
+                let fetched = try await mapGmailReads(ids) { try await messageMetadata(id: $0) }
+                messages.append(contentsOf: fetched.compactMap { $0 })
+            } else {
+                for id in ids {
+                    if let message = try await messageMetadata(id: id) {
+                        messages.append(message)
+                    }
                 }
             }
             nextPageToken = page.nextPageToken
         } while nextPageToken != nil
         return messages
+    }
+}
+
+// Keep the number of requests in flight bounded while preserving input order.
+func mapGmailReads<Input: Sendable, Output: Sendable>(
+    _ inputs: [Input], read: @escaping @Sendable (Input) async throws -> Output
+) async throws -> [Output] {
+    try await withThrowingTaskGroup(of: (Int, Output).self) { group in
+        var remaining = inputs.enumerated().makeIterator()
+        for _ in 0..<12 {
+            guard let (index, input) = remaining.next() else { break }
+            group.addTask { (index, try await read(input)) }
+        }
+        var ordered = [Output?](repeating: nil, count: inputs.count)
+        while let (index, result) = try await group.next() {
+            ordered[index] = .some(result)
+            if let (nextIndex, input) = remaining.next() {
+                group.addTask { (nextIndex, try await read(input)) }
+            }
+        }
+        return ordered.compactMap { $0 }
     }
 }

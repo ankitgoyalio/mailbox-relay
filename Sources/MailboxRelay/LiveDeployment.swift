@@ -61,7 +61,7 @@ enum LiveDeployment {
 
     static func requireDaemon() throws {
         guard getppid() == 1 else {
-            throw RelayFailure("Run live scheduled operations through the system LaunchDaemon.")
+            throw RelayFailure("Run live scheduled operations through launchd.")
         }
     }
 
@@ -78,6 +78,9 @@ enum LiveDeployment {
 extension DeploymentStamp {
     static func captureIfLive(configuration: RelayConfiguration, configPath: String) throws -> Self? {
         guard configuration.fixture == nil else { return nil }
+        if configuration.runAtLogin == true {
+            return try LoginDeployment.capture(configuration: configuration, configPath: configPath)
+        }
         try LiveDeployment.requireServiceIdentity()
         guard configPath == Self.configPath,
               Bundle.main.executableURL?.path == Self.executablePath else {
@@ -87,5 +90,66 @@ extension DeploymentStamp {
             throw RelayFailure("Could not verify the protected relay executable, configuration, LaunchDaemon and boot session.")
         }
         return stamp
+    }
+}
+
+enum LoginDeployment {
+    static let home = FileManager.default.homeDirectoryForCurrentUser
+    static let directory = home.appendingPathComponent("Library/Application Support/MailboxRelay").path
+    static let configPath = directory + "/relay.json"
+    static let jobPath = home.appendingPathComponent("Library/LaunchAgents/sh.brew.mailbox-relay.plist").path
+
+    static func requireDesktopUser() throws {
+        var limits = rlimit(rlim_cur: 0, rlim_max: 0)
+        guard getuid() != 0, getuid() == geteuid(),
+              let user = SCDynamicStoreCopyConsoleUser(nil, nil, nil) as String?,
+              let account = getpwnam(user), account.pointee.pw_uid == getuid(),
+              setrlimit(RLIMIT_CORE, &limits) == 0 else {
+            throw RelayFailure("The login relay requires the signed-in desktop account.")
+        }
+    }
+
+    static func capture(configuration: RelayConfiguration, configPath: String) throws -> DeploymentStamp {
+        try requireDesktopUser()
+        guard configPath == Self.configPath, configuration.statePath == nil,
+              let executable = Bundle.main.executableURL?.resolvingSymlinksInPath().path,
+              let data = try? readPrivateFile(configPath),
+              sha256(data) == configuration.sourceFingerprint,
+              let job = try? readOwnedFile(jobPath, forbiddenMode: S_IWGRP | S_IWOTH),
+              let plist = try? PropertyListSerialization.propertyList(from: job, options: [], format: nil),
+              let arguments = (plist as? [String: Any])?["ProgramArguments"] as? [String],
+              let program = arguments.first, Array(arguments.dropFirst()) == ["--config", configPath, "sync"],
+              URL(fileURLWithPath: program).resolvingSymlinksInPath().path == executable else {
+            throw RelayFailure("Could not verify the login relay configuration and Homebrew LaunchAgent.")
+        }
+        let stamp = try DeploymentStamp.capture(
+            executable: executable, configuration: configPath, job: jobPath, loginUID: getuid()
+        )
+        guard stamp.configurationSHA256 == configuration.sourceFingerprint, stamp.launchDaemonSHA256 == sha256(job) else {
+            throw RelayFailure("The login relay deployment changed during verification.")
+        }
+        return stamp
+    }
+
+    static func readPrivateFile(_ path: String) throws -> Data {
+        var info = stat()
+        guard lstat(directory, &info) == 0, info.st_uid == getuid(),
+              info.st_mode & S_IFMT == S_IFDIR, info.st_mode & 0o077 == 0 else {
+            throw RelayFailure("The login relay needs a private account-owned data directory.")
+        }
+        return try readOwnedFile(path, forbiddenMode: 0o077)
+    }
+
+    private static func readOwnedFile(_ path: String, forbiddenMode: mode_t) throws -> Data {
+        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard descriptor >= 0 else { throw RelayFailure("Could not open a login relay deployment file.") }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_uid == getuid(), info.st_nlink == 1,
+              info.st_mode & S_IFMT == S_IFREG, info.st_mode & forbiddenMode == 0,
+              let data = try file.readToEnd() else {
+            throw RelayFailure("A login relay deployment file has unsafe permissions.")
+        }
+        return data
     }
 }

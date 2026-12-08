@@ -22,6 +22,7 @@ class ActivationMailbox(ApplyMailbox):
             self.messages[SECONDARY_TOKEN][secondary_id] = message(secondary_id, identity)
             self.primary_pages[0].append(primary_id)
             self.searches[f"{case}@example.test"] = [[secondary_id]]
+        self.secondary_pages = [list(self.messages[SECONDARY_TOKEN])]
         self.history[("90", None)] = Response(200, {
             "historyId": "100",
             "history": [

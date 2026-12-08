@@ -13,15 +13,21 @@ enum SystemKeychain {
         let status: OSStatus
     }
 
-    static func openWithoutInteraction() throws -> SecKeychain {
+    static func openWithoutInteraction(login: Bool = false) throws -> SecKeychain {
         try check(SecKeychainSetUserInteractionAllowed(false))
         var keychain: SecKeychain?
-        try check(SecKeychainOpen(path, &keychain))
+        let location = login
+            ? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Keychains/login.keychain-db").path
+            : path
+        try check(SecKeychainOpen(location, &keychain))
         guard let keychain else { throw Failure(status: errSecNoSuchKeychain) }
         return keychain
     }
 
-    static func read(account: String, in keychain: SecKeychain) throws -> Data {
+    static func itemService(login: Bool) -> String { login ? service + ".login" : service }
+
+    static func read(account: String, in keychain: SecKeychain, login: Bool = false) throws -> Data {
+        let service = itemService(login: login)
         var length: UInt32 = 0
         var bytes: UnsafeMutableRawPointer?
         try check(SecKeychainFindGenericPassword(

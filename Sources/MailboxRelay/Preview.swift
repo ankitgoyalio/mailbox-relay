@@ -33,12 +33,32 @@ struct PreviewReport {
     static func build(
         inventory: [GmailMessageMetadata], index: PrimaryIdentityIndex, secondary: GmailClient
     ) async throws -> Self {
+        try await build(inventory: inventory, index: index, secondaryMatches: secondary.exactMatches(for:))
+    }
+
+    static func build(
+        inventory: [GmailMessageMetadata], index: PrimaryIdentityIndex,
+        secondaryMatches: @escaping @Sendable (MessageIdentity) async throws -> [GmailMessageMetadata]
+    ) async throws -> Self {
         var report = Self()
 
-        for primary in inventory.sorted(by: { $0.id < $1.id }) {
-            switch try await MessagePairing.resolve(
-                primary: primary, primaryIDs: index.gmailIDs(for:), secondaryMatches: secondary.exactMatches(for:)
-            ) {
+        // Read the SQLite index serially before issuing concurrent Gmail lookups.
+        let candidates = try inventory.sorted(by: { $0.id < $1.id }).map { primary in
+            let ids: [String]
+            if !primary.isInSpamOrTrash, case .valid(let identity) = primary.identityHeader {
+                ids = try index.gmailIDs(for: identity)
+            } else {
+                ids = []
+            }
+            return (primary, ids)
+        }
+        let results = try await mapGmailReads(candidates) { primary, ids in
+            (primary, try await MessagePairing.resolve(
+                primary: primary, primaryIDs: { _ in ids }, secondaryMatches: secondaryMatches
+            ))
+        }
+        for (primary, result) in results {
+            switch result {
             case .skipped(let reason):
                 report.exceptions[reason, default: 0] += 1
             case .paired(let secondary):

@@ -1,7 +1,9 @@
 import Foundation
 
 let usage = """
-    Usage: mailbox-relay --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
+    Usage: mailbox-relay setup
+           mailbox-relay enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON [--callback-port PORT]
+           mailbox-relay --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
            mailbox-relay --config PATH validate-mailboxes PLAN
            mailbox-relay --config PATH activate --approve [--fixture-evidence REPORT]
            mailbox-relay --config PATH recover --approve
@@ -47,6 +49,22 @@ do {
     var arguments = Array(CommandLine.arguments.dropFirst())
     if arguments == ["--help"] || arguments == ["-h"] {
         print(usage)
+        exit(0)
+    }
+    if arguments == ["setup"] {
+        try await SetupWizard.run()
+        exit(0)
+    }
+    if arguments.first == "enroll-login" {
+        let port: UInt16
+        switch arguments.count {
+        case 3: port = 0
+        case 5 where arguments[3] == "--callback-port":
+            guard let value = UInt16(arguments[4]), value >= 1024 else { throw RelayFailure(usage) }
+            port = value
+        default: throw RelayFailure(usage)
+        }
+        try await OAuthEnrollment.runAtLogin(primaryPath: arguments[1], secondaryPath: arguments[2], callbackPort: port)
         exit(0)
     }
 

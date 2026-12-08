@@ -21,19 +21,24 @@ struct DeploymentStamp: Codable, Equatable {
     let executableSHA256: String
     let configurationSHA256: String
     let launchDaemonSHA256: String
+    let loginUID: UInt32?
 
     func matchesDeployment(_ other: Self) -> Bool {
         hostFingerprint == other.hostFingerprint
             && executableSHA256 == other.executableSHA256
             && configurationSHA256 == other.configurationSHA256
             && launchDaemonSHA256 == other.launchDaemonSHA256
+            && loginUID == other.loginUID
     }
 
     private enum Failure: Error {
         case bootSession
     }
 
-    static func capture() throws -> Self {
+    static func capture(
+        executable: String = executablePath, configuration: String = configPath, job: String = daemonPath,
+        loginUID: UInt32? = nil
+    ) throws -> Self {
         #if os(macOS)
         var size = 37
         var bootID = [UInt8](repeating: 0, count: size)
@@ -44,12 +49,17 @@ struct DeploymentStamp: Codable, Equatable {
               withUnsafeMutableBytes(of: &host, { gethostuuid($0.baseAddress, &timeout) }) == 0 else {
             throw Failure.bootSession
         }
+        func hash(_ path: String) throws -> String {
+            if loginUID == nil { return try hashFile(path) }
+            return try sha256(Data(contentsOf: URL(fileURLWithPath: path)))
+        }
         return try Self(
             bootSession: bootSession.uuidString,
             hostFingerprint: sha256(Data(UUID(uuid: host).uuidString.utf8)),
-            executableSHA256: hashFile(executablePath),
-            configurationSHA256: hashFile(configPath),
-            launchDaemonSHA256: hashFile(daemonPath)
+            executableSHA256: hash(executable),
+            configurationSHA256: hash(configuration),
+            launchDaemonSHA256: hash(job),
+            loginUID: loginUID
         )
         #else
         throw Failure.bootSession
