@@ -39,7 +39,7 @@ def fake_gmail(respond):
             )
             requests.append(request)
             response = respond(request)
-            payload = json.dumps(response.body).encode()
+            payload = b"" if response.status == 204 else json.dumps(response.body).encode()
             self.send_response(response.status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))

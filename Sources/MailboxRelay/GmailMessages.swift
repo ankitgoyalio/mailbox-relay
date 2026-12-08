@@ -157,7 +157,8 @@ extension GmailClient {
         var query = [
             URLQueryItem(name: "includeSpamTrash", value: "true"),
             URLQueryItem(name: "maxResults", value: "500"),
-            URLQueryItem(name: "fields", value: "messages(id),nextPageToken"),
+            // Gmail can return HTTP 204 if a zero-match page has no requested fields.
+            URLQueryItem(name: "fields", value: "messages(id),nextPageToken,resultSizeEstimate"),
         ]
         if let search {
             query.append(URLQueryItem(name: "q", value: search))

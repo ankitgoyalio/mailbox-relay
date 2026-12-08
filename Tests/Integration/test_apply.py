@@ -4,7 +4,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from fake_gmail import MESSAGES_PATH, PROFILE_PATH, Response, fake_gmail, message
 from relay_cli import (
@@ -104,9 +104,18 @@ class ApplyTests(unittest.TestCase):
 
             def respond(self, request):
                 url = urlsplit(request.path)
-                if self.search_failure and url.path == MESSAGES_PATH and request.authorization == f"Bearer {SECONDARY_TOKEN}":
+                if url.path != MESSAGES_PATH or request.authorization != f"Bearer {SECONDARY_TOKEN}":
+                    return super().respond(request)
+                if self.search_failure:
                     return Response(503, {})
-                return super().respond(request)
+                response = super().respond(request)
+                if response.body == {"messages": []}:
+                    # A real Gmail response can be empty when the field mask
+                    # omits the only returned field on a zero-match page.
+                    if "resultSizeEstimate" in parse_qs(url.query).get("fields", [""])[0].split(","):
+                        return Response(200, {"resultSizeEstimate": 0})
+                    return Response(204, {})
+                return response
 
         mailbox = DelayedMailbox()
         mailbox.searches.clear()
