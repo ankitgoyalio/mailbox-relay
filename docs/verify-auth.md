@@ -68,10 +68,10 @@ and pauses intake while preserving the existing Pending updates.
 
 ## Integration tests
 
-Run the CLI integration tests with Python 3.10 or newer from the repository root.
+Run the Swift CLI integration tests from the repository root.
 
 ```sh
-python3 -B -m unittest discover -s Tests/Integration
+swift test --filter CLIIntegrationTests
 ```
 
 The tests start fake Gmail on a loopback port and generate a temporary

@@ -24,9 +24,8 @@ the cumulative skipped and unmatched counts. Fixture tests can set the
 optional `fixture.now` ISO 8601 timestamp for deterministic apply timing.
 Live Gmail apply is disabled.
 
-Run the fixture CLI tests with:
+Run the fixture apply integration tests from the repository root.
 
 ```sh
-swift build
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Tests/Integration -p test_apply.py
+swift test --filter ApplyCLITests
 ```
