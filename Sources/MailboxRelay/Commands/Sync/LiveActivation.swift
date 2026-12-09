@@ -113,24 +113,3 @@ struct LiveApproval {
         }
     }
 }
-
-enum LiveRecoveryApproval {
-    private struct Record: Decodable {
-        let schemaVersion: Int
-        let approved: Bool
-        let configurationSHA256: String
-        let historyGap: String
-        let expiredCheckpoint: String
-    }
-
-    static func check(configuration: RelayConfiguration, configPath: String, progress: RelayProgress) throws {
-        guard let gap = progress.historyGap, let checkpoint = progress.checkpoint else { return }
-        guard let deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath),
-              let data = try? LiveApproval.read("recovery-approval.json", login: deployment.loginUID != nil),
-              let approval = try? evidenceDecoder().decode(Record.self, from: data),
-              approval.schemaVersion == 1, approval.approved, approval.configurationSHA256 == deployment.configurationSHA256,
-              approval.historyGap == gap, approval.expiredCheckpoint == checkpoint else {
-            throw RelayFailure("Live recovery requires protected operator approval for this History gap and checkpoint.")
-        }
-    }
-}

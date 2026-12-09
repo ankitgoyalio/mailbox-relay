@@ -6,23 +6,6 @@ struct PrimaryHistoryAdvanced: LocalizedError {
     }
 }
 
-enum FixtureApply {
-    static func run(configuration: RelayConfiguration, configPath: String) async throws {
-        guard let fixture = configuration.fixture else {
-            throw RelayFailure("Apply requires a loopback Gmail fixture.")
-        }
-        try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
-            try await SyncRun.run(state: state, at: fixture.now) {
-                try await GmailAccess.verify(configuration: configuration)
-            } setSecondaryUnread: { mailboxes, messageID, isUnread in
-                try await mailboxes.secondary.setFixtureUnread(messageID: messageID, isUnread: isUnread)
-            }
-            try state.markSuccessfulRun(at: fixture.now ?? Date())
-            try state.status().printReport()
-        }
-    }
-}
-
 enum SyncRun {
     static func run(
         state: RelayState, at date: Date?,

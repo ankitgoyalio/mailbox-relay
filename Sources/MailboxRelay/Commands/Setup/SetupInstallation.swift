@@ -76,11 +76,11 @@ enum SetupInstallation {
         let relay = stage.appendingPathComponent("mailbox-relay")
         try manager.copyItem(at: build.appendingPathComponent("release/mailbox-relay"), to: relay)
         let stagedHelper = stage.appendingPathComponent("mailbox-relay-keychain")
-        let sources = checkout.appendingPathComponent("Sources/MailboxRelay", isDirectory: true)
+        let deploymentSources = checkout.appendingPathComponent("Sources/MailboxRelay/Shared/Deployment", isDirectory: true)
         try SetupCommand.run("/usr/bin/xcrun", [
             "swiftc", "-O", "-o", stagedHelper.path, helperSource.path,
-            sources.appendingPathComponent("SystemKeychain.swift").path,
-            sources.appendingPathComponent("DeploymentStamp.swift").path,
+            deploymentSources.appendingPathComponent("SystemKeychain.swift").path,
+            deploymentSources.appendingPathComponent("DeploymentStamp.swift").path,
         ])
         for binary in [relay, stagedHelper] {
             try SetupCommand.run("/usr/bin/codesign", ["--force", "--options", "runtime", "--sign", "-", binary.path])

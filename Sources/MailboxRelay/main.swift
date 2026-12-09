@@ -80,11 +80,7 @@ do {
     case .verifyDeployment:
         try await LiveDeployment.verify(configuration: configuration, configPath: path)
     case .validationCheckpoint:
-        let mailboxes = try await GmailAccess.verify(configuration: configuration)
-        guard UInt64(mailboxes.primaryProfile.historyId) != nil else {
-            throw RelayFailure("Gmail returned an invalid Primary mailbox history ID.")
-        }
-        print(mailboxes.primaryProfile.historyId)
+        try await AuthValidation.printCheckpoint(configuration: configuration)
     case .validateMailboxes:
         try await MailboxValidation.run(configuration: configuration, configPath: path, planPath: arguments[1])
     case .apply:
@@ -98,45 +94,16 @@ do {
     case .status:
         try ScheduledSync.status(configuration: configuration, configPath: path).printReport()
     case .recoveryReport:
-        let status = try RelayState.readStatus(configuration: configuration, configPath: path)
-        try await GapRecovery.printReport(status: status) {
-            try await GmailAccess.verify(configuration: configuration)
-        }
+        try await GapRecovery.report(configuration: configuration, configPath: path)
     case .recover:
-        _ = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: path)
-        try await RelayState.withExclusiveAccess(configuration: configuration, configPath: path) { state in
-            if configuration.fixture == nil {
-                try LiveRecoveryApproval.check(configuration: configuration, configPath: path, progress: state.progress())
-            }
-            try await GapRecovery.recover(state: state) {
-                try await GmailAccess.verify(configuration: configuration)
-            }
-        }
+        try await GapRecovery.run(configuration: configuration, configPath: path)
     case .poll:
-        if configuration.fixture == nil {
-            _ = try RelayState.readStatus(configuration: configuration, configPath: path)
-        }
-        let deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: path)
-        try await RelayState.withExclusiveAccess(configuration: configuration, configPath: path) { state in
-            if deployment != nil, try state.activation() != nil {
-                throw RelayFailure("Live poll is available before activation. Active intake runs through the system LaunchDaemon.")
-            }
-            try await HistoryIntake.poll(state: state, at: configuration.fixture?.now) {
-                try await GmailAccess.verify(configuration: configuration)
-            }
-            var status = try state.status()
-            if deployment != nil { status.pause = "Waiting for operator activation." }
-            status.printReport()
-        }
+        try await Poll.run(configuration: configuration, configPath: path)
     case .preview:
         let mailboxes = try await GmailAccess.verify(configuration: configuration)
         try await PreviewReport.build(using: mailboxes).printReport()
     case .verifyAuth:
-        _ = try await GmailAccess.verify(configuration: configuration)
-        for role in MailboxRole.allCases {
-            let account = configuration.fixture == nil ? "" : " (\(configuration.email(for: role)))"
-            print("Verified \(role.name)\(account).")
-        }
+        try await AuthValidation.verifyAuth(configuration: configuration)
     }
 } catch {
     FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
