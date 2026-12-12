@@ -7,6 +7,7 @@ let usage = """
     Environment: \(RelayBuild.environment)
     Usage: \(RelayBuild.command) setup
            \(RelayBuild.command) disconnect
+           \(RelayBuild.command) uninstall
            \(RelayBuild.command) enroll-login\(clientArguments) [--callback-port PORT]
            \(RelayBuild.command) --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
            \(RelayBuild.command) --config PATH validate-mailboxes PLAN
@@ -72,6 +73,16 @@ do {
         print(RelayBuild.environment)
         exit(0)
     }
+    if arguments == ["uninstall"] {
+        try await Uninstall.run()
+        exit(0)
+    }
+    #if DEBUG && !MBRELAY_CONFIGURED
+    if arguments.count == 3, arguments.prefix(2) == ["uninstall", "--fixture-root"] {
+        try await Uninstall.run(fixtureRoot: URL(fileURLWithPath: arguments[2]))
+        exit(0)
+    }
+    #endif
     if arguments == ["disconnect"] {
         let path = LoginDeployment.configPath
         try await Disconnect.run(configuration: RelayConfiguration.load(from: path), configPath: path)
