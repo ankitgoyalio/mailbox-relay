@@ -1,12 +1,5 @@
 {
   "skills": {
-    "app-ux-writing": {
-      "commit": "1852cce942f0b7644f933eff12c86b48be34bde1",
-      "computedHash": "5dccd66e8ef336ded802e6f01843f09f678248b218f72d65de611923763eee51",
-      "skillPath": "skills/write/app-ux-writing/SKILL.md",
-      "source": "ankitgoyalio/skills",
-      "sourceType": "github"
-    },
     "code-review": {
       "commit": "4536c43243015826ff5a107fa6379f3f2419ae6c",
       "computedHash": "0754aabfc90c431bd4c6136283c4f950deaec881673747d2e4ea01c5d6081e39",
@@ -19,13 +12,6 @@
       "computedHash": "0309daaa3e5520b6a1d9c8496bb20284c478748148910730294311ee5690e364",
       "skillPath": "skills/engineering/domain-modeling/SKILL.md",
       "source": "mattpocock/skills",
-      "sourceType": "github"
-    },
-    "git-commit-message": {
-      "commit": "1852cce942f0b7644f933eff12c86b48be34bde1",
-      "computedHash": "15bb4885e4a13b9d0ce8a2cb1eee28d51ef108e4b296b62c39b351b52064ae30",
-      "skillPath": "skills/write/git-commit-message/SKILL.md",
-      "source": "ankitgoyalio/skills",
       "sourceType": "github"
     },
     "grill-me": {
@@ -43,8 +29,8 @@
       "sourceType": "github"
     },
     "grilling": {
-      "commit": "4536c43243015826ff5a107fa6379f3f2419ae6c",
-      "computedHash": "2ec305e94fd9cc7fb73af2d068c70ab9afe7f9a90d5a0dfb982b00a8f8f350a3",
+      "commit": "8497ce434abe59d36dc159ef47d46b4f84912c4f",
+      "computedHash": "d5a97de4772ce8bd340be2870235fe94a0c97ec19cfb33f1d9459d59a9dbbd40",
       "skillPath": "skills/productivity/grilling/SKILL.md",
       "source": "mattpocock/skills",
       "sourceType": "github"
@@ -57,22 +43,15 @@
       "sourceType": "github"
     },
     "implement-spec": {
-      "commit": "4536c43243015826ff5a107fa6379f3f2419ae6c",
-      "computedHash": "37a7a6bbb557ebdfebd92682f00b5a3d24841e1bb77baec043aefece9f9a7dfa",
+      "commit": "8497ce434abe59d36dc159ef47d46b4f84912c4f",
+      "computedHash": "e7c9931a6b11f437d035be6138870be99e924ff717b5c568e80b4252cf316a2e",
       "skillPath": "skills/engineering/implement-spec/SKILL.md",
       "source": "mattpocock/skills",
       "sourceType": "github"
     },
-    "pull-request-message": {
-      "commit": "1852cce942f0b7644f933eff12c86b48be34bde1",
-      "computedHash": "23a0e45299c004870d0600104e1559335622380d0994b2ff2fba2d8ddaae72a6",
-      "skillPath": "skills/write/pull-request-message/SKILL.md",
-      "source": "ankitgoyalio/skills",
-      "sourceType": "github"
-    },
     "tdd": {
-      "commit": "4536c43243015826ff5a107fa6379f3f2419ae6c",
-      "computedHash": "e3e0f78ff1c2d52ffefa0378baa1e80e129d359288cf9a56f4e59afcd2aac86c",
+      "commit": "8497ce434abe59d36dc159ef47d46b4f84912c4f",
+      "computedHash": "bffd3030bb0bf970d839dbff3e643492a45932d2a33e61edc8f193f4f69159a1",
       "skillPath": "skills/engineering/tdd/SKILL.md",
       "source": "mattpocock/skills",
       "sourceType": "github"
@@ -99,8 +78,8 @@
       "sourceType": "github"
     },
     "wayfinder": {
-      "commit": "4536c43243015826ff5a107fa6379f3f2419ae6c",
-      "computedHash": "1759f6f809537f973152b04fef4f4391fae0cf488051426af68c247e1a7f3e11",
+      "commit": "8497ce434abe59d36dc159ef47d46b4f84912c4f",
+      "computedHash": "9cdc4c61a585c02b7b763f9961556c8404980e16d6901c1707e87ac84f67164c",
       "skillPath": "skills/engineering/wayfinder/SKILL.md",
       "source": "mattpocock/skills",
       "sourceType": "github"
@@ -110,6 +89,20 @@
       "computedHash": "08ebb4c1058bfc03cf75cce43c11291868d73c2b2371eaebed219d8ce45acd57",
       "skillPath": "skills/engineering/wizard/SKILL.md",
       "source": "mattpocock/skills",
+      "sourceType": "github"
+    },
+    "write-git-message": {
+      "commit": "d0f9c41a4d301475fa9675f52bc0611ecf174fe1",
+      "computedHash": "6acd143514fdd587c7c808909e8a88ff0863802a1688035aa2a19c06bce03652",
+      "skillPath": "skills/write/write-git-message/SKILL.md",
+      "source": "ankitgoyalio/skills",
+      "sourceType": "github"
+    },
+    "write-pr-message": {
+      "commit": "d0f9c41a4d301475fa9675f52bc0611ecf174fe1",
+      "computedHash": "7bc970db02f39d23f8c0638722e7417c74b2110fc24e970943b9879f3fb48cb6",
+      "skillPath": "skills/write/write-pr-message/SKILL.md",
+      "source": "ankitgoyalio/skills",
       "sourceType": "github"
     }
   },
