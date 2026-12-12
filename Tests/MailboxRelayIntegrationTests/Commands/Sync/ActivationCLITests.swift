@@ -5,12 +5,82 @@ import Testing
 
 extension CLIIntegrationTests {
     struct ActivationCLITests {
-        private var logDirectory: String {
+        private var environment: String {
             #if MBRELAY_PRODUCTION
-            "Logs-production"
+            "production"
             #else
-            "Logs-development"
+            "development"
             #endif
+        }
+
+        private var logDirectory: String { "Logs-" + environment }
+
+        @Test
+        func statusRotatesLegacyLogsByUTCModificationDayWithoutDailyLogs() throws {
+            let server = try FakeGmail(ActivationMailbox().response(to:))
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["now"] = "2026-03-01T12:00:00Z"
+            let relay = try RelayCLI(configuration)
+            let files = FileManager.default
+            let expired = try Date("2026-01-30T23:59:59Z", strategy: .iso8601)
+            let retained = try Date("2026-01-31T00:00:00Z", strategy: .iso8601)
+            for name in ["validation.jsonl", "validation.err", "validation.jsonl.bak", "approval.json"] {
+                let url = relay.scratch.file(name)
+                try Data("example".utf8).write(to: url)
+                let date = name == "validation.err" ? retained : expired
+                try files.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+            }
+            try relay.success("status")
+            try #expect(relay.scratch.contents().contains("validation.jsonl"))
+
+            configuration.environment = environment
+            try configuration.write(to: relay.config)
+            try relay.success("status")
+            let remaining = try relay.scratch.contents()
+            #expect(!remaining.contains("validation.jsonl"))
+            #expect(remaining.contains("validation.err"))
+            #expect(!remaining.contains(logDirectory))
+
+            configuration.fixture?["now"] = "2026-03-02T00:00:00Z"
+            try configuration.write(to: relay.config)
+            try relay.success("status")
+            let nextDay = try relay.scratch.contents()
+            #expect(!nextDay.contains("validation.err"))
+            #expect(nextDay.contains("validation.jsonl.bak"))
+            #expect(nextDay.contains("approval.json"))
+        }
+
+        @Test
+        func statusPreservesLegacyLogNamesLinkedToApprovalEvidence() throws {
+            let server = try FakeGmail(ActivationMailbox().response(to:))
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.environment = environment
+            let relay = try RelayCLI(configuration)
+            let files = FileManager.default
+            let evidence = relay.scratch.file("sync-approval.json")
+            let output = relay.scratch.file("validation.jsonl")
+            let error = relay.scratch.file("validation.err")
+            try Data("approval".utf8).write(to: evidence)
+            try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: evidence.path)
+            try files.linkItem(at: evidence, to: output)
+            try files.createSymbolicLink(at: error, withDestinationURL: evidence)
+            try relay.success("status")
+            try #expect(String(contentsOf: output, encoding: .utf8) == "approval")
+            try #expect(files.destinationOfSymbolicLink(atPath: error.path) == evidence.path)
+            try #expect(String(contentsOf: evidence, encoding: .utf8) == "approval")
+        }
+
+        @Test
+        func statusRequiresExactLegacyLogNames() throws {
+            let server = try FakeGmail(ActivationMailbox().response(to:))
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.environment = environment
+            let relay = try RelayCLI(configuration)
+            let unrelated = relay.scratch.file("Validation.err")
+            try Data("unrelated".utf8).write(to: unrelated)
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: unrelated.path)
+            try relay.success("status")
+            try #expect(relay.scratch.contents().contains("Validation.err"))
         }
 
         @Test

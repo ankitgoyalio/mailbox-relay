@@ -6,10 +6,12 @@ import Foundation
 struct OperationalLog {
     let directory: URL
     let now: Date
+    private let legacyDirectory: URL?
 
     init(configuration: RelayConfiguration, configPath: String) {
-        directory = URL(fileURLWithPath: configPath).deletingLastPathComponent()
-            .appendingPathComponent("Logs-" + RelayBuild.environment)
+        let root = URL(fileURLWithPath: configPath).deletingLastPathComponent()
+        directory = root.appendingPathComponent("Logs-" + RelayBuild.environment)
+        legacyDirectory = configuration.environment == RelayBuild.environment ? root : nil
         now = configuration.fixture?.now ?? Date()
     }
 
@@ -38,20 +40,35 @@ struct OperationalLog {
     }
 
     func rotate() throws {
-        guard privateDirectory else { return }
         let oldest = day(now.addingTimeInterval(-29 * 86400))
+        if let legacyDirectory {
+            // Compare directory entries because lookup can ignore case on macOS.
+            let entries = try FileManager.default.contentsOfDirectory(atPath: legacyDirectory.path)
+            for name in entries where name == "validation.jsonl" || name == "validation.err" {
+                try removeLog(legacyDirectory.appendingPathComponent(name), modifiedBefore: oldest)
+            }
+        }
+        guard privateDirectory else { return }
         for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) {
             let parts = name.components(separatedBy: ".")
             guard parts.count == 3, parts[0] == "validation", ["jsonl", "err"].contains(parts[2]),
                   parts[1] < oldest, let date = try? Date(parts[1] + "T00:00:00Z", strategy: .iso8601),
                   day(date) == parts[1] else { continue }
-            let path = directory.appendingPathComponent(name).path
-            var info = stat()
-            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-                  info.st_nlink == 1, info.st_uid == getuid() else { continue }
-            if unlink(path) != 0 && errno != ENOENT {
-                throw RelayFailure("Could not remove an expired relay log.")
-            }
+            try removeLog(directory.appendingPathComponent(name))
+        }
+    }
+
+    private func removeLog(_ url: URL, modifiedBefore cutoff: String? = nil) throws {
+        let path = url.path
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_nlink == 1, info.st_uid == getuid() else { return }
+        if let cutoff {
+            let modified = Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec))
+            guard day(modified) < cutoff else { return }
+        }
+        if unlink(path) != 0 && errno != ENOENT {
+            throw RelayFailure("Could not remove an expired relay log.")
         }
     }
 }
