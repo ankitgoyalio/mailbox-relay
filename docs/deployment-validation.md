@@ -29,8 +29,13 @@ point one build at the other installation or copy its approval.
 For a [configured release](oauth-projects.md#build-a-configured-relay-on-macos),
 skip the Personal mode wizard and replace the relay build below with the
 configured build command. Build the matching helper separately and sign both
-as described below. Run `$relay enroll-login` without JSON paths. The manual
-client instructions apply only to unconfigured source builds.
+as described below. After installation, run `$relay setup` in a desktop
+terminal. Check the displayed addresses against the installed configuration.
+The system browser opens first for the Primary mailbox and then for the
+Secondary mailbox. Both use the same Desktop client. Cancel either consent
+to stop before saving. After enrollment, continue with live validation and
+explicit approval below. The manual client instructions apply only to
+unconfigured source builds.
 
 ## Prepare the Mac
 
@@ -86,7 +91,7 @@ $relay enroll-login /path/to/primary.json /path/to/secondary.json
 $relay --config "$config" verify-auth
 ```
 
-Authorize each mailbox with its own Desktop client. The Primary grant requires
+For manual enrollment, authorize each mailbox with its own Desktop client. The Primary grant requires
 `gmail.metadata` and the Secondary grant requires `gmail.modify`. For SSH,
 forward the same loopback port on both machines, supply `--callback-port PORT`
 and open the consent URLs in the client browser. Enrollment verifies existing

@@ -373,9 +373,9 @@ enum GmailAccess {
         return grant
     }
 
-    static func verifyEnrollment(_ grant: GmailGrant, role: MailboxRole, email: String, session: URLSession) async throws {
+    static func verifyEnrollment(_ grant: GmailGrant, role: MailboxRole, email: String, session: URLSession, baseURL: URL) async throws {
         try checkGrant(grant, for: role)
-        let client = GmailClient(role: role, baseURL: URL(string: "https://gmail.googleapis.com")!, grant: grant, session: session)
+        let client = GmailClient(role: role, baseURL: baseURL, grant: grant, session: session)
         guard matches(try await profile(for: client), email: email) else {
             throw RelayFailure("The \(role.name) grant does not match the account entered in setup.")
         }
