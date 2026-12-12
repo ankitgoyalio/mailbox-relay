@@ -8,11 +8,12 @@ extension CLIIntegrationTests {
         #if DEBUG && !MBRELAY_CONFIGURED
         @Test
         func reconnectClearsOnlyTheReplacedMailboxFailure() throws {
+            var primaryRejected = false
             var failSave = false
             let server = try FakeGmail { request in
                 if request.path == "/token", String(decoding: request.body, as: UTF8.self).contains("grant_type=refresh_token") {
                     return refreshResponse(request) { account in
-                        account == "secondary" ? GmailResponse(400, ["error": "invalid_grant"]) : nil
+                        account == "secondary" || primaryRejected ? GmailResponse(400, ["error": "invalid_grant"]) : nil
                     }
                 }
                 if request.path == "/enroll-login-pair", failSave { return GmailResponse(500) }
@@ -22,8 +23,12 @@ extension CLIIntegrationTests {
             configuration.fixture?["refresh"] = true
             let relay = try RelayCLI(configuration)
             try #require(relay.run("sync").status != 0)
+            primaryRejected = true
+            try #require(relay.run("sync").stdout.contains("Notification: Mailbox Relay — Primary"))
             try relay.success("reconnect", "primary")
+            primaryRejected = false
             try #expect(relay.success("status").contains("reconnect secondary"))
+            try #expect(!relay.run("sync").stdout.contains("Notification:"))
             failSave = true
             try #expect(relay.run("reconnect").status != 0)
             try #expect(relay.success("status").contains("reconnect secondary"))

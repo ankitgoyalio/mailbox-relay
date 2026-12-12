@@ -274,6 +274,22 @@ struct RelayState {
         if try rejectedGrant() != nil { try database.execute("DELETE FROM rejected_grant; DROP TABLE IF EXISTS reconnect_notices") }
     }
 
+    // A Primary failure can mask an earlier Secondary rejection. Keep the
+    // unresolved mailbox visible without sending its notification twice.
+    private func resolveRejectedGrants(_ replacing: [MailboxRole]) throws {
+        guard let rejected = try rejectedGrant() else { return }
+        if try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'reconnect_notices'", decode: { _ in true }).isEmpty {
+            for role in replacing {
+                try database.run("DELETE FROM reconnect_notices WHERE role = ?", [role.rawValue])
+            }
+            if let remaining = try database.query("SELECT role FROM reconnect_notices", decode: { $0.text(0) }).first {
+                try database.run("UPDATE rejected_grant SET role = ?", [remaining])
+                return
+            }
+        }
+        if replacing.contains(rejected) { try clearRejectedGrant() }
+    }
+
     // Claim delivery before invoking macOS so a denied or interrupted request cannot repeat every minute.
     func recordScheduledFailure(_ message: String, rejected: MailboxRole?) throws -> MailboxRole? {
         try database.transaction {
@@ -354,9 +370,7 @@ struct RelayState {
                     DELETE FROM relay_reconnect;
                     INSERT INTO relay_reconnect VALUES (NULL);
                     """)
-                if let rejected = try state.rejectedGrant(), replacing.contains(rejected) {
-                    try state.clearRejectedGrant()
-                }
+                try state.resolveRejectedGrants(replacing)
                 if disconnected || configuration.fixture == nil {
                     for role in replacing { try state.recordDisconnect(role, removed: false, revoked: false) }
                     if try MailboxRole.allCases.allSatisfy({ try !state.disconnectProgress($0).removed }) {
