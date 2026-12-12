@@ -1,3 +1,5 @@
+// GmailMessages.swift
+
 import Foundation
 
 struct MessageIdentity: Equatable, Sendable {
@@ -39,26 +41,32 @@ struct MessageIdentity: Equatable, Sendable {
         var commentDepth = 0
         while let character = header.first {
             switch character {
-            case " ", "\t":
-                header.removeFirst()
-            case "\r\n":
-                header.removeFirst()
-                guard header.first == " " || header.first == "\t" else { return false }
-            case "(":
-                header.removeFirst()
-                commentDepth += 1
-            case ")" where commentDepth > 0:
-                header.removeFirst()
-                commentDepth -= 1
-            case "\\" where commentDepth > 0:
-                header.removeFirst()
-                guard let escaped = header.popFirst(), escaped.isASCII,
-                      escaped == "\t" || (escaped >= " " && escaped <= "~") else { return false }
-            case _ where commentDepth > 0:
-                guard character.isASCII, character >= "!", character <= "~" else { return false }
-                header.removeFirst()
-            default:
-                return commentDepth == 0
+                case " ", "\t":
+                    header.removeFirst()
+
+                case "\r\n":
+                    header.removeFirst()
+                    guard header.first == " " || header.first == "\t" else { return false }
+
+                case "(":
+                    header.removeFirst()
+                    commentDepth += 1
+
+                case ")" where commentDepth > 0:
+                    header.removeFirst()
+                    commentDepth -= 1
+
+                case "\\" where commentDepth > 0:
+                    header.removeFirst()
+                    guard let escaped = header.popFirst(), escaped.isASCII,
+                          escaped == "\t" || (escaped >= " " && escaped <= "~") else { return false }
+
+                case _ where commentDepth > 0:
+                    guard character.isASCII, character >= "!", character <= "~" else { return false }
+                    header.removeFirst()
+
+                default:
+                    return commentDepth == 0
             }
         }
         return commentDepth == 0
@@ -124,7 +132,7 @@ extension GmailClient {
             let message: GmailMessageMetadata = try await get("messages/\(id)", query: [
                 URLQueryItem(name: "format", value: "METADATA"),
                 URLQueryItem(name: "metadataHeaders", value: "Message-ID"),
-                URLQueryItem(name: "fields", value: "id,labelIds,payload(headers(name,value))"),
+                URLQueryItem(name: "fields", value: "id,labelIds,payload(headers(name,value))")
             ])
             guard message.id == id else {
                 throw RelayFailure("Gmail returned metadata for an unexpected message in the \(role.name).")
@@ -158,7 +166,7 @@ extension GmailClient {
             URLQueryItem(name: "includeSpamTrash", value: "true"),
             URLQueryItem(name: "maxResults", value: "500"),
             // Gmail can return HTTP 204 if a zero-match page has no requested fields.
-            URLQueryItem(name: "fields", value: "messages(id),nextPageToken,resultSizeEstimate"),
+            URLQueryItem(name: "fields", value: "messages(id),nextPageToken,resultSizeEstimate")
         ]
         if let search {
             query.append(URLQueryItem(name: "q", value: search))

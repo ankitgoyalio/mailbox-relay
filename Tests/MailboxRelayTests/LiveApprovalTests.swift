@@ -1,8 +1,11 @@
+// LiveApprovalTests.swift
+
 import Testing
 @testable import MailboxRelay
 
 struct LiveApprovalTests {
-    @Test func cloudOnlyApprovalRequiresExplicitIsolationForEveryDigest() {
+    @Test
+    func cloudOnlyApprovalRequiresExplicitIsolationForEveryDigest() {
         let isolated = LiveApproval.CloudDigestContext(
             usesSeparateGmailConnection: true, hasNoRelayHostAccess: true, hasNoRelayCredentials: true
         )
@@ -13,7 +16,7 @@ struct LiveApprovalTests {
         #expect(!LiveApproval.digestContextsCovered(local: [], cloud: ["": isolated], probed: []))
 
         for (separateConnection, noHostAccess, noRelayCredentials) in [
-            (false, true, true), (true, false, true), (true, true, false),
+            (false, true, true), (true, false, true), (true, true, false)
         ] {
             let incomplete = LiveApproval.CloudDigestContext(
                 usesSeparateGmailConnection: separateConnection,
@@ -26,7 +29,8 @@ struct LiveApprovalTests {
         }
     }
 
-    @Test func localDigestsStillRequireTheirOwnProbes() {
+    @Test
+    func localDigestsStillRequireTheirOwnProbes() {
         let isolated = LiveApproval.CloudDigestContext(
             usesSeparateGmailConnection: true, hasNoRelayHostAccess: true, hasNoRelayCredentials: true
         )

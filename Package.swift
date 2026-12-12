@@ -9,6 +9,6 @@ let package = Package(
     targets: [
         .executableTarget(name: "MailboxRelay"),
         .testTarget(name: "MailboxRelayTests", dependencies: ["MailboxRelay"]),
-        .testTarget(name: "MailboxRelayIntegrationTests", dependencies: ["MailboxRelay"]),
+        .testTarget(name: "MailboxRelayIntegrationTests", dependencies: ["MailboxRelay"])
     ]
 )

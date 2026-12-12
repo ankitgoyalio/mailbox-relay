@@ -1,3 +1,5 @@
+// GmailHistory.swift
+
 import Foundation
 
 struct GmailHistoryExpired: Error {}
@@ -71,7 +73,7 @@ extension GmailClient {
                 URLQueryItem(
                     name: "fields",
                     value: "historyId,nextPageToken,history(id,messagesAdded(message(id)),messagesDeleted(message(id)),labelsAdded(message(id),labelIds),labelsRemoved(message(id),labelIds))"
-                ),
+                )
             ]
             if let pageToken {
                 guard seenPageTokens.insert(pageToken).inserted else {

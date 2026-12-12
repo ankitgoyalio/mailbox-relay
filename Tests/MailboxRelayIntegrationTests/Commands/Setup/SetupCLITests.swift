@@ -1,10 +1,13 @@
+// SetupCLITests.swift
+
 import Darwin
 import Foundation
 import Testing
 
 extension CLIIntegrationTests {
     struct SetupCLITests {
-        @Test func setupIsAvailableBeforeARelayConfigExists() throws {
+        @Test
+        func setupIsAvailableBeforeARelayConfigExists() throws {
             let scratch = try ScratchDirectory()
             let help = try RelayProcess(["--help"], directory: scratch.url).wait()
             let setup = try RelayProcess(["setup"], directory: scratch.url).wait()
@@ -14,7 +17,8 @@ extension CLIIntegrationTests {
             #expect(setup.stdout.contains("Primary mailbox"))
         }
 
-        @Test func personalSetupPrintsEachAccountsProjectLinksWithoutLaunchingABrowser() throws {
+        @Test
+        func personalSetupPrintsEachAccountsProjectLinksWithoutLaunchingABrowser() throws {
             let primary = "primary+relay@example.test"
             let secondary = "secondary+relay@example.test"
             let scratch = try ScratchDirectory()
@@ -59,7 +63,8 @@ extension CLIIntegrationTests {
             #expect(!output.contains("fixture-secret"))
         }
 
-        @Test func personalModeRequiresDistinctProjects() throws {
+        @Test
+        func personalModeRequiresDistinctProjects() throws {
             let scratch = try ScratchDirectory()
             let client = try writeClient(in: scratch, "client.json", project: "relay-shared")
             let input = "primary@example.test\nsecondary@example.test\n\(client.path)\n\(client.path)\n"
@@ -74,7 +79,8 @@ extension CLIIntegrationTests {
             )
         }
 
-        @Test func rexShowsFullURLsByDefaultAndQuitsOnInterrupt() throws {
+        @Test
+        func rexShowsFullURLsByDefaultAndQuitsOnInterrupt() throws {
             let scratch = try ScratchDirectory()
             let primary = try writeClient(in: scratch, "primary.json", project: "relay-primary")
             let secondary = try writeClient(in: scratch, "secondary.json", project: "relay-secondary")
@@ -120,7 +126,7 @@ extension CLIIntegrationTests {
             #expect(
                 links.map { $0.0.trimmingCharacters(in: .whitespaces) } == [
                     "Primary mailbox", "Secondary mailbox",
-                    "Primary mailbox · relay-primary", "Secondary mailbox · relay-secondary",
+                    "Primary mailbox · relay-primary", "Secondary mailbox · relay-secondary"
                 ]
             )
             let destinations = try links.map { try destination($0.1.trimmingCharacters(in: .whitespaces)) }
@@ -129,7 +135,8 @@ extension CLIIntegrationTests {
             #expect(result.status == -SIGINT, "\(result.stderr)")
         }
 
-        @Test func refusesToContinueWithTheSameMailboxTwice() throws {
+        @Test
+        func refusesToContinueWithTheSameMailboxTwice() throws {
             let result = try RelayProcess(["setup"], input: "example@gmail.com\nExample@gmail.com\n").wait()
 
             #expect(result.status != 0)
@@ -137,7 +144,8 @@ extension CLIIntegrationTests {
             #expect(!result.stdout.contains("https://"))
         }
 
-        @Test func endOfInputBeforeTheNextStageStopsPrintingSetupLinks() throws {
+        @Test
+        func endOfInputBeforeTheNextStageStopsPrintingSetupLinks() throws {
             let result = try RelayProcess(["setup"], input: "primary@example.test\nsecondary@example.test\n").wait()
 
             #expect(result.status != 0)
@@ -157,7 +165,7 @@ extension CLIIntegrationTests {
                     "installed": [
                         "project_id": project,
                         "client_id": "\(project).apps.googleusercontent.com",
-                        "client_secret": "fixture-secret",
+                        "client_secret": "fixture-secret"
                     ]
                 ],
                 to: file
@@ -180,12 +188,12 @@ extension CLIIntegrationTests {
             #expect(
                 destinations.map { $0.url.path } == [
                     "/auth/overview/personal", "/auth/overview/personal",
-                    "/apis/library/gmail.googleapis.com", "/apis/library/gmail.googleapis.com",
+                    "/apis/library/gmail.googleapis.com", "/apis/library/gmail.googleapis.com"
                 ]
             )
             #expect(
                 destinations.map { $0.url.query ?? "" } == [
-                    "", "", "project=relay-primary", "project=relay-secondary",
+                    "", "", "project=relay-primary", "project=relay-secondary"
                 ]
             )
         }

@@ -1,3 +1,5 @@
+// SetupInstallation.swift
+
 import Darwin
 import Foundation
 
@@ -71,7 +73,7 @@ enum SetupInstallation {
         let build = stage.appendingPathComponent("build", isDirectory: true)
         try SetupCommand.run("/usr/bin/xcrun", [
             "swift", "build", "--package-path", checkout.path, "--scratch-path", build.path,
-            "-c", "release", "--product", "mailbox-relay",
+            "-c", "release", "--product", "mailbox-relay"
         ])
         let relay = stage.appendingPathComponent("mailbox-relay")
         try manager.copyItem(at: build.appendingPathComponent("release/mailbox-relay"), to: relay)
@@ -80,7 +82,7 @@ enum SetupInstallation {
         try SetupCommand.run("/usr/bin/xcrun", [
             "swiftc", "-O", "-o", stagedHelper.path, helperSource.path,
             deploymentSources.appendingPathComponent("SystemKeychain.swift").path,
-            deploymentSources.appendingPathComponent("DeploymentStamp.swift").path,
+            deploymentSources.appendingPathComponent("DeploymentStamp.swift").path
         ])
         for binary in [relay, stagedHelper] {
             try SetupCommand.run("/usr/bin/codesign", ["--force", "--options", "runtime", "--sign", "-", binary.path])
@@ -110,7 +112,7 @@ enum SetupInstallation {
         let states = try KeychainProbe.accounts.map { role in
             try SetupCommand.status("/usr/bin/sudo", [
                 "-n", "/usr/bin/security", "find-generic-password",
-                "-a", role, "-s", SystemKeychain.service, SystemKeychain.path,
+                "-a", role, "-s", SystemKeychain.service, SystemKeychain.path
             ], quiet: true)
         }
         // The security tool returns the low byte of errSecItemNotFound.
@@ -126,7 +128,7 @@ enum SetupInstallation {
     static func verifyAndStart(configuration: RelayConfiguration) throws {
         try SetupCommand.run("/usr/bin/sudo", [
             "-n", "-u", LiveDeployment.serviceUser, DeploymentStamp.executablePath,
-            "--config", DeploymentStamp.configPath, "verify-auth",
+            "--config", DeploymentStamp.configPath, "verify-auth"
         ])
         let launch = ["/bin/launchctl", "print", "system/\(daemonName)"]
         if try SetupCommand.status("/usr/bin/sudo", ["-n"] + launch, quiet: true) == 0 {

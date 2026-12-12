@@ -1,3 +1,5 @@
+// Configuration.swift
+
 import Foundation
 
 struct RelayFailure: LocalizedError {
@@ -16,15 +18,17 @@ enum MailboxRole: String, CaseIterable, Sendable {
 
     var name: String {
         switch self {
-        case .primary: "Primary mailbox"
-        case .secondary: "Secondary mailbox"
+            case .primary: "Primary mailbox"
+
+            case .secondary: "Secondary mailbox"
         }
     }
 
     var scope: GmailScope {
         switch self {
-        case .primary: .metadata
-        case .secondary: .modify
+            case .primary: .metadata
+
+            case .secondary: .modify
         }
     }
 }
@@ -35,8 +39,9 @@ enum GmailScope: String, Sendable {
 
     var name: String {
         switch self {
-        case .metadata: "gmail.metadata"
-        case .modify: "gmail.modify"
+            case .metadata: "gmail.metadata"
+
+            case .modify: "gmail.modify"
         }
     }
 }
@@ -90,8 +95,9 @@ struct FixtureConfiguration: Decodable, GmailGrantProvider {
 
     func grant(for role: MailboxRole) async throws -> GmailGrant {
         let grant = switch role {
-        case .primary: primary
-        case .secondary: secondary
+            case .primary: primary
+
+            case .secondary: secondary
         }
         guard let grant else {
             throw RelayFailure("Missing grant for the \(role.name).")
@@ -114,8 +120,9 @@ struct RelayConfiguration: Decodable, Sendable {
 
     func email(for role: MailboxRole) -> String {
         switch role {
-        case .primary: primaryEmail
-        case .secondary: secondaryEmail
+            case .primary: primaryEmail
+
+            case .secondary: secondaryEmail
         }
     }
 

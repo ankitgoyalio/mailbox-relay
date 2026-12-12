@@ -1,3 +1,5 @@
+// PendingUpdateDrain.swift
+
 import Foundation
 
 struct PrimaryHistoryAdvanced: LocalizedError {
@@ -45,35 +47,38 @@ enum PendingUpdateDrain {
             }
 
             switch pairing {
-            case .none:
-                try state.complete(update, outcome: .skipped, reason: "Primary message is no longer available")
-            case .paired(let secondary):
-                let previouslyMissing = try state.counterpartWasMissing(for: update)
-                // Recheck after both mailbox lookups. Gmail has no atomic guard across accounts.
-                let profile: GmailProfile = try await mailboxes.primary.get("profile")
-                guard let current = UInt64(profile.historyId), current >= checkpoint else {
-                    throw RelayFailure("Could not confirm the current Primary mailbox history checkpoint before writing.")
-                }
-                guard current == checkpoint else { throw PrimaryHistoryAdvanced() }
-                if previouslyMissing, try lookupExpired(update, at: now()) {
-                    try state.complete(update, outcome: .unmatched)
-                    continue
-                }
-                do {
-                    try await setSecondaryUnread(secondary.id, update.isUnread)
-                } catch {
-                    firstFailure = firstFailure ?? error
-                    continue
-                }
-                try state.complete(update)
-            case .skipped(.missingSecondary):
-                if try lookupExpired(update, at: now()) {
-                    try state.complete(update, outcome: .unmatched)
-                } else {
-                    try state.recordMissingCounterpart(for: update)
-                }
-            case .skipped(let reason):
-                try state.complete(update, outcome: .skipped, reason: reason.rawValue)
+                case .none:
+                    try state.complete(update, outcome: .skipped, reason: "Primary message is no longer available")
+
+                case .paired(let secondary):
+                    let previouslyMissing = try state.counterpartWasMissing(for: update)
+                    // Recheck after both mailbox lookups. Gmail has no atomic guard across accounts.
+                    let profile: GmailProfile = try await mailboxes.primary.get("profile")
+                    guard let current = UInt64(profile.historyId), current >= checkpoint else {
+                        throw RelayFailure("Could not confirm the current Primary mailbox history checkpoint before writing.")
+                    }
+                    guard current == checkpoint else { throw PrimaryHistoryAdvanced() }
+                    if previouslyMissing, try lookupExpired(update, at: now()) {
+                        try state.complete(update, outcome: .unmatched)
+                        continue
+                    }
+                    do {
+                        try await setSecondaryUnread(secondary.id, update.isUnread)
+                    } catch {
+                        firstFailure = firstFailure ?? error
+                        continue
+                    }
+                    try state.complete(update)
+
+                case .skipped(.missingSecondary):
+                    if try lookupExpired(update, at: now()) {
+                        try state.complete(update, outcome: .unmatched)
+                    } else {
+                        try state.recordMissingCounterpart(for: update)
+                    }
+
+                case .skipped(let reason):
+                    try state.complete(update, outcome: .skipped, reason: reason.rawValue)
             }
         }
         if let firstFailure { throw firstFailure }
@@ -81,7 +86,7 @@ enum PendingUpdateDrain {
 
     private static func lookupExpired(_ update: PendingUpdate, at date: Date) throws -> Bool {
         let queuedAt = try Date(update.queuedAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
-        return date.timeIntervalSince(queuedAt) >= 3_600
+        return date.timeIntervalSince(queuedAt) >= 3600
     }
 
     private static func pair(

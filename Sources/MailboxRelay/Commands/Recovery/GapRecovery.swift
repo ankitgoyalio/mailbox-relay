@@ -1,3 +1,5 @@
+// GapRecovery.swift
+
 enum GapRecovery {
     private static let noGap = RelayFailure("No History gap is active. Run status to inspect relay health.")
 

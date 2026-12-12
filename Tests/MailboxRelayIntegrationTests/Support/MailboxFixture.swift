@@ -1,3 +1,5 @@
+// MailboxFixture.swift
+
 import Foundation
 
 let profilePath = "/gmail/v1/users/me/profile"
@@ -6,9 +8,11 @@ let historyPath = "/gmail/v1/users/me/history"
 
 func profiles(_ request: GmailRequest) -> GmailResponse {
     switch request.token {
-    case primaryToken: GmailResponse(200, ["emailAddress": primaryEmail, "historyId": "100"])
-    case secondaryToken: GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "50"])
-    default: GmailResponse(401, ["error": "unknown grant"])
+        case primaryToken: GmailResponse(200, ["emailAddress": primaryEmail, "historyId": "100"])
+
+        case secondaryToken: GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "50"])
+
+        default: GmailResponse(401, ["error": "unknown grant"])
     }
 }
 
@@ -68,9 +72,11 @@ class Mailboxes {
         if request.path == profilePath { return profiles(request) }
         let messages: [String: FixtureMessage]
         switch request.token {
-        case primaryToken: messages = primary
-        case secondaryToken: messages = secondary
-        default: return GmailResponse(401)
+            case primaryToken: messages = primary
+
+            case secondaryToken: messages = secondary
+
+            default: return GmailResponse(401)
         }
 
         let query = request.query
@@ -156,7 +162,7 @@ class ApplyMailbox: HistoryMailbox {
         for var item in [
             message("s-read", "<existing@example.test>", "UNREAD", "STARRED"),
             message("s-unread", "<unread@example.test>"),
-            message("s-other", "<independent@example.test>", "UNREAD"),
+            message("s-other", "<independent@example.test>", "UNREAD")
         ] {
             item.threadID = "shared-thread"
             secondary[item.id] = item

@@ -1,9 +1,12 @@
+// GmailTokenRefreshTests.swift
+
 import Foundation
 import Testing
 @testable import MailboxRelay
 
 struct GmailTokenRefreshTests {
-    @Test func concurrentReadsRetryWithOneRefreshedToken() async throws {
+    @Test
+    func concurrentReadsRetryWithOneRefreshedToken() async throws {
         let calls = RefreshCalls()
         let client = makeClient {
             await calls.record()
@@ -18,7 +21,8 @@ struct GmailTokenRefreshTests {
         #expect(await calls.count == 1)
     }
 
-    @Test func aReadRejectedAfterRefreshFailsWithoutAnotherRetry() async {
+    @Test
+    func aReadRejectedAfterRefreshFailsWithoutAnotherRetry() async {
         let calls = RefreshCalls()
         let client = makeClient {
             await calls.record()
@@ -36,7 +40,8 @@ struct GmailTokenRefreshTests {
         #expect(await calls.count == 1)
     }
 
-    @Test func rateLimitedReadWaitsAndRetries() async throws {
+    @Test
+    func rateLimitedReadWaitsAndRetries() async throws {
         let client = makeClient(pacer: GmailReadPacer()) {
             Issue.record("Quota errors should not refresh the token.")
             return GmailGrant(accessToken: "fresh", scopes: [])
@@ -48,7 +53,8 @@ struct GmailTokenRefreshTests {
         #expect(started.duration(to: clock.now) >= .seconds(1))
     }
 
-    @Test func accessDeniedReportsReasonWithoutRetrying() async {
+    @Test
+    func accessDeniedReportsReasonWithoutRetrying() async {
         let client = makeClient(pacer: GmailReadPacer()) {
             Issue.record("Permission errors should not refresh the token.")
             return GmailGrant(accessToken: "fresh", scopes: [])
@@ -64,7 +70,8 @@ struct GmailTokenRefreshTests {
         }
     }
 
-    @Test func noContentReadWaitsAndRetries() async throws {
+    @Test
+    func noContentReadWaitsAndRetries() async throws {
         let client = makeClient(pacer: GmailReadPacer()) {
             Issue.record("An empty response should not refresh the token.")
             return GmailGrant(accessToken: "fresh", scopes: [])
@@ -73,7 +80,8 @@ struct GmailTokenRefreshTests {
         #expect(profile.historyId == "100")
     }
 
-    @Test func badMetadataRequestReportsAllowlistedDetailsAndFailsClosed() async {
+    @Test
+    func badMetadataRequestReportsAllowlistedDetailsAndFailsClosed() async {
         let client = makeClient(pacer: GmailReadPacer()) {
             Issue.record("A bad request should not refresh the token.")
             return GmailGrant(accessToken: "fresh", scopes: [])
@@ -89,7 +97,8 @@ struct GmailTokenRefreshTests {
         }
     }
 
-    @Test func badMetadataRequestRedactsUnknownProviderDetails() async {
+    @Test
+    func badMetadataRequestRedactsUnknownProviderDetails() async {
         let client = makeClient {
             Issue.record("A bad request should not refresh the token.")
             return GmailGrant(accessToken: "fresh", scopes: [])
@@ -147,27 +156,32 @@ private final class GmailProfileStub: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         switch request.url?.lastPathComponent {
-        case "rate-limited":
-            if Self.quotaRequests.isFirst() {
-                reply(403, body: #"{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}"#)
-            } else {
-                reply(200, body: #"{"emailAddress":"test@example.test","historyId":"100"}"#)
-            }
-        case "denied":
-            reply(403, body: #"{"error":{"errors":[{"reason":"insufficientPermissions"}]}}"#)
-        case "private-message":
-            reply(400, body: #"{"error":{"status":"INVALID_ARGUMENT","message":"private-message test@example.test","errors":[{"reason":"badRequest","locationType":"parameter","location":"fields"}]}}"#)
-        case "unknown-diagnostic":
-            reply(400, body: #"{"error":{"status":"secret@example.test","message":"sensitive snippet","errors":[{"reason":"private-reason","locationType":"parameter","location":"private-location"}]}}"#)
-        case "no-content":
-            if Self.emptyRequests.isFirst() {
-                reply(204, body: "")
-            } else {
-                reply(200, body: #"{"emailAddress":"test@example.test","historyId":"100"}"#)
-            }
-        default:
-            let fresh = request.value(forHTTPHeaderField: "Authorization") == "Bearer fresh"
-            reply(fresh ? 200 : 401, body: fresh ? #"{"emailAddress":"test@example.test","historyId":"100"}"# : "")
+            case "rate-limited":
+                if Self.quotaRequests.isFirst() {
+                    reply(403, body: #"{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}"#)
+                } else {
+                    reply(200, body: #"{"emailAddress":"test@example.test","historyId":"100"}"#)
+                }
+
+            case "denied":
+                reply(403, body: #"{"error":{"errors":[{"reason":"insufficientPermissions"}]}}"#)
+
+            case "private-message":
+                reply(400, body: #"{"error":{"status":"INVALID_ARGUMENT","message":"private-message test@example.test","errors":[{"reason":"badRequest","locationType":"parameter","location":"fields"}]}}"#)
+
+            case "unknown-diagnostic":
+                reply(400, body: #"{"error":{"status":"secret@example.test","message":"sensitive snippet","errors":[{"reason":"private-reason","locationType":"parameter","location":"private-location"}]}}"#)
+
+            case "no-content":
+                if Self.emptyRequests.isFirst() {
+                    reply(204, body: "")
+                } else {
+                    reply(200, body: #"{"emailAddress":"test@example.test","historyId":"100"}"#)
+                }
+
+            default:
+                let fresh = request.value(forHTTPHeaderField: "Authorization") == "Bearer fresh"
+                reply(fresh ? 200 : 401, body: fresh ? #"{"emailAddress":"test@example.test","historyId":"100"}"# : "")
         }
     }
 

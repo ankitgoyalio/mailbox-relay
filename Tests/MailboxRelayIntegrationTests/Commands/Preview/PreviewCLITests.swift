@@ -1,19 +1,22 @@
+// PreviewCLITests.swift
+
 import Foundation
 import Testing
 
 extension CLIIntegrationTests {
     struct PreviewCLITests {
-        @Test func reportsBothReadStatusMismatchDirectionsIncludingArchivedMessages() throws {
+        @Test
+        func reportsBothReadStatusMismatchDirectionsIncludingArchivedMessages() throws {
             let mailboxes = Mailboxes(
                 primary: [
                     message("p-read", "<read+1=test@example.test>"),
                     message("p-unread", "<unread@example.test>", "UNREAD", "INBOX"),
-                    message("p-agree", "<agree@example.test>", "UNREAD"),
+                    message("p-agree", "<agree@example.test>", "UNREAD")
                 ],
                 secondary: [
                     message("s-unread", "<read+1=test@example.test>", "UNREAD", headerName: "message-id"),
                     message("s-read", "<unread@example.test>"),
-                    message("s-agree", "<agree@example.test>", "UNREAD"),
+                    message("s-agree", "<agree@example.test>", "UNREAD")
                 ],
                 primaryPages: [["p-read", "p-unread", "p-agree"]],
                 searches: ["unread@example.test": [["s-read"]], "agree@example.test": [["s-agree"]]],
@@ -31,14 +34,15 @@ extension CLIIntegrationTests {
             #expect(!result.stdout.contains("@example.test"))
         }
 
-        @Test func checksAllPagesAndCountsDuplicatesInSpamAndTrash() throws {
+        @Test
+        func checksAllPagesAndCountsDuplicatesInSpamAndTrash() throws {
             let mailboxes = Mailboxes(
                 primary: [
                     message("p-primary-duplicate", "<duplicate@example.test>"),
                     message("p-trash-duplicate", " (copy) <duplicate@example.test> ", "TRASH"),
                     message("p-secondary-duplicate", "<secondary-duplicate@example.test>"),
                     message("p-unique", "<unique@example.test>"), message("p-spam", "<spam@example.test>", "SPAM"),
-                    message("p-excluded-match", "<excluded-match@example.test>"),
+                    message("p-excluded-match", "<excluded-match@example.test>")
                 ],
                 secondary: [
                     message("s-duplicate", "<duplicate@example.test>", "UNREAD"),
@@ -46,17 +50,17 @@ extension CLIIntegrationTests {
                     message("s-spam-duplicate", "<secondary-duplicate@example.test>", "SPAM"),
                     message("s-case-difference", "<Unique@example.test>", "UNREAD"),
                     message("s-unique", "<unique@example.test>", "UNREAD"),
-                    message("s-trash", "<excluded-match@example.test>", "TRASH", "UNREAD"),
+                    message("s-trash", "<excluded-match@example.test>", "TRASH", "UNREAD")
                 ],
                 primaryPages: [
                     ["p-primary-duplicate", "p-secondary-duplicate", "p-unique"],
-                    ["p-trash-duplicate", "p-spam", "p-excluded-match", "p-unique"],
+                    ["p-trash-duplicate", "p-spam", "p-excluded-match", "p-unique"]
                 ],
                 searches: [
                     "duplicate@example.test": [["s-duplicate"]],
                     "secondary-duplicate@example.test": [["s-live"], ["s-spam-duplicate"]],
                     "unique@example.test": [["s-case-difference"], ["s-unique", "s-case-difference"]],
-                    "excluded-match@example.test": [["s-trash"]],
+                    "excluded-match@example.test": [["s-trash"]]
                 ]
             )
 
@@ -77,7 +81,8 @@ extension CLIIntegrationTests {
             #expect(!secondarySearches.contains(["rfc822msgid:<duplicate@example.test>"]))
         }
 
-        @Test func summarizesMissingAndUnusableIdsAndSearchResultsWithoutExactHeaders() throws {
+        @Test
+        func summarizesMissingAndUnusableIdsAndSearchResultsWithoutExactHeaders() throws {
             let malformed = message("p-malformed", "<two words@example.test>")
             var repeated = message("p-repeated", "<one@example.test>")
             repeated.headers.append(["name": "Message-Id", "value": "<two@example.test>"])
@@ -85,11 +90,11 @@ extension CLIIntegrationTests {
                 primary: [
                     message("p-missing", nil), malformed, repeated,
                     message("p-none", "<no-candidate@example.test>"),
-                    message("p-no-exact", "<no-exact@example.test>"),
+                    message("p-no-exact", "<no-exact@example.test>")
                 ],
                 secondary: [
                     message("s-missing", nil, "UNREAD"),
-                    message("s-other", "<somewhere-else@example.test>", "UNREAD"),
+                    message("s-other", "<somewhere-else@example.test>", "UNREAD")
                 ],
                 primaryPages: [["p-missing", "p-malformed", "p-repeated", "p-none", "p-no-exact"]],
                 searches: ["no-exact@example.test": [["s-missing"], ["s-other"]]]
@@ -106,18 +111,19 @@ extension CLIIntegrationTests {
             #expect(!(requests.contains { request in request.target.contains("two%20words") }))
         }
 
-        @Test func matchesModernMessageIdsThatRequireMetadataInventory() throws {
+        @Test
+        func matchesModernMessageIdsThatRequireMetadataInventory() throws {
             let mailboxes = Mailboxes(
                 primary: [
                     message("p-atom", "<part|other{tag}@example.test>"),
                     message("p-literal", "(source) <local@[x>@y:123]>"),
-                    message("p-invalid", "<local@[folded literal]>"),
+                    message("p-invalid", "<local@[folded literal]>")
                 ],
                 secondary: [
                     message("s-near", "<local@[X>@y:123]>", "UNREAD"),
                     message("s-literal", "<local@[x>@y:123]>", "UNREAD"),
                     message("s-atom", "<part|other{tag}@example.test>", "UNREAD"),
-                    message("s-invalid", "<local@[folded literal]>", "UNREAD"),
+                    message("s-invalid", "<local@[folded literal]>", "UNREAD")
                 ],
                 primaryPages: [["p-atom", "p-literal", "p-invalid"]],
                 searches: [:],
@@ -138,7 +144,8 @@ extension CLIIntegrationTests {
             #expect(secondaryLists.allSatisfy { query in query["q"] == nil })
         }
 
-        @Test func failsInsteadOfReportingAMissingMatchWhenSearchIsUnavailable() throws {
+        @Test
+        func failsInsteadOfReportingAMissingMatchWhenSearchIsUnavailable() throws {
             final class FailedSearch: Mailboxes {
                 override func respond(_ request: GmailRequest) -> GmailResponse {
                     if request.token == secondaryToken, request.query["q"] != nil {

@@ -1,3 +1,5 @@
+// Preview.swift
+
 struct PreviewReport {
     struct Summary: Codable {
         let primaryReadSecondaryUnread: Int
@@ -59,15 +61,16 @@ struct PreviewReport {
         }
         for (primary, result) in results {
             switch result {
-            case .skipped(let reason):
-                report.exceptions[reason, default: 0] += 1
-            case .paired(let secondary):
-                let pair = Pair(primaryID: primary.id, secondaryID: secondary.id)
-                if primary.isUnread && !secondary.isUnread {
-                    report.primaryUnread.append(pair)
-                } else if !primary.isUnread && secondary.isUnread {
-                    report.primaryRead.append(pair)
-                }
+                case .skipped(let reason):
+                    report.exceptions[reason, default: 0] += 1
+
+                case .paired(let secondary):
+                    let pair = Pair(primaryID: primary.id, secondaryID: secondary.id)
+                    if primary.isUnread && !secondary.isUnread {
+                        report.primaryUnread.append(pair)
+                    } else if !primary.isUnread && secondary.isUnread {
+                        report.primaryRead.append(pair)
+                    }
             }
         }
         return report

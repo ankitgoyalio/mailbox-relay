@@ -1,3 +1,5 @@
+// RelayCLI.swift
+
 import Darwin
 import Foundation
 import Testing
@@ -51,7 +53,7 @@ struct RelayConfiguration {
         fixture = [
             "baseURL": baseURL,
             "primary": ["accessToken": primaryToken, "scopes": [scopePrefix + "gmail.metadata"]],
-            "secondary": ["accessToken": secondaryToken, "scopes": [scopePrefix + "gmail.modify"]],
+            "secondary": ["accessToken": secondaryToken, "scopes": [scopePrefix + "gmail.modify"]]
         ]
     }
 

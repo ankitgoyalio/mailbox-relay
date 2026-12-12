@@ -1,3 +1,5 @@
+// MessagePairing.swift
+
 enum PairingException: String, CaseIterable, Sendable {
     case missingHeader = "Primary messages missing a Message-ID header"
     case unusableHeader = "Primary messages with an unusable Message-ID"
@@ -22,9 +24,11 @@ enum MessagePairing {
 
         let identity: MessageIdentity
         switch primary.identityHeader {
-        case .missing: return .skipped(.missingHeader)
-        case .unusable: return .skipped(.unusableHeader)
-        case .valid(let parsedIdentity): identity = parsedIdentity
+            case .missing: return .skipped(.missingHeader)
+
+            case .unusable: return .skipped(.unusableHeader)
+
+            case .valid(let parsedIdentity): identity = parsedIdentity
         }
 
         guard try primaryIDs(identity) == [primary.id] else { return .skipped(.ambiguousPrimary) }

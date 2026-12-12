@@ -1,9 +1,12 @@
+// ActivationCLITests.swift
+
 import Foundation
 import Testing
 
 extension CLIIntegrationTests {
     struct ActivationCLITests {
-        @Test func syncStartsAtActivationAndNeverAppliesTheOldQueueOrMismatches() throws {
+        @Test
+        func syncStartsAtActivationAndNeverAppliesTheOldQueueOrMismatches() throws {
             let mailbox = ActivationMailbox()
 
             let server = try FakeGmail(mailbox.response(to:))
@@ -50,7 +53,8 @@ extension CLIIntegrationTests {
             try #expect(gmailWrites(writes) == [["addLabelIds": ["UNREAD"]]])
         }
 
-        @Test func liveActivationRejectsTheFixtureEvidenceOptionBeforeLoadingCredentials() throws {
+        @Test
+        func liveActivationRejectsTheFixtureEvidenceOptionBeforeLoadingCredentials() throws {
             let mailbox = ActivationMailbox()
 
             let server = try FakeGmail(mailbox.response(to:))
@@ -68,7 +72,8 @@ extension CLIIntegrationTests {
             #expect(!(FileManager.default.fileExists(atPath: config.state.path)))
         }
 
-        @Test func successfulFixtureEvidenceIsBoundToItsGmailOrigin() throws {
+        @Test
+        func successfulFixtureEvidenceIsBoundToItsGmailOrigin() throws {
             let mailbox = ActivationMailbox()
 
             let validatedURLServer = try FakeGmail(mailbox.response(to:))
@@ -86,7 +91,8 @@ extension CLIIntegrationTests {
             #expect(!(FileManager.default.fileExists(atPath: config.state.path)))
         }
 
-        @Test func scheduledFailureSurvivesStatusUntilTheNextSuccess() throws {
+        @Test
+        func scheduledFailureSurvivesStatusUntilTheNextSuccess() throws {
             let mailbox = ActivationMailbox()
 
             let server = try FakeGmail(mailbox.response(to:))
@@ -115,7 +121,8 @@ extension CLIIntegrationTests {
             try #expect(!config.success("status").contains("Scheduled sync failure:"))
         }
 
-        @Test func scheduledSyncDefersIntentWhenPrimaryChangesDuringPairLookup() throws {
+        @Test
+        func scheduledSyncDefersIntentWhenPrimaryChangesDuringPairLookup() throws {
             final class ConcurrentChange: ActivationMailbox {
                 var change: String?
 
@@ -147,7 +154,7 @@ extension CLIIntegrationTests {
                     200,
                     [
                         "historyId": "105",
-                        "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]],
+                        "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]
                     ]
                 )
                 mailbox.change = change
@@ -175,7 +182,8 @@ extension CLIIntegrationTests {
             }
         }
 
-        @Test func scheduledSyncWaitsForApprovedGapRecovery() throws {
+        @Test
+        func scheduledSyncWaitsForApprovedGapRecovery() throws {
             let mailbox = ActivationMailbox()
 
             let server = try FakeGmail(mailbox.response(to:))
@@ -234,7 +242,7 @@ extension CLIIntegrationTests {
                 identities: [
                     "forwarded": "forwarded",
                     "directWithoutFilter": "directWithoutFilter",
-                    "directWithFilter": "directWithFilter",
+                    "directWithFilter": "directWithFilter"
                 ]
             )
             let evidence = relay.scratch.file("mailboxes.json")
@@ -269,8 +277,8 @@ private class ActivationMailbox: ApplyMailbox {
                 "historyId": "100",
                 "history": [
                     ["id": "91", "labelsRemoved": [label("p-forwarded", "UNREAD")]],
-                    ["id": "95", "labelsAdded": [label("p-forwarded", "UNREAD")]],
-                ],
+                    ["id": "95", "labelsAdded": [label("p-forwarded", "UNREAD")]]
+                ]
             ]
         )
     }

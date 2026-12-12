@@ -1,9 +1,12 @@
+// HistoryCLITests.swift
+
 import Foundation
 import Testing
 
 extension CLIIntegrationTests {
     struct HistoryCLITests {
-        @Test func firstPollRecordsCheckpointBeforeInventoryWithoutQueuingSnapshot() throws {
+        @Test
+        func firstPollRecordsCheckpointBeforeInventoryWithoutQueuingSnapshot() throws {
             final class ConcurrentDelivery: HistoryMailbox {
                 override func respond(_ request: GmailRequest) -> GmailResponse {
                     if request.path == messagesPath {
@@ -23,9 +26,9 @@ extension CLIIntegrationTests {
                     "history": [
                         [
                             "id": "102", "messagesAdded": [["message": ["id": "p-delivered"]]],
-                            "labelsAdded": [label("p-delivered", "UNREAD")],
-                        ], ["id": "104", "labelsRemoved": [label("p-existing", "UNREAD")]],
-                    ],
+                            "labelsAdded": [label("p-delivered", "UNREAD")]
+                        ], ["id": "104", "labelsRemoved": [label("p-existing", "UNREAD")]]
+                    ]
                 ]
             )
             let server = try FakeGmail(mailbox.response(to:))
@@ -53,7 +56,8 @@ extension CLIIntegrationTests {
             #expect(!status.contains("p-delivered"))
         }
 
-        @Test func failedPagePreservesProgressThenRetryQueuesLatestTypedChanges() throws {
+        @Test
+        func failedPagePreservesProgressThenRetryQueuesLatestTypedChanges() throws {
             let mailbox = HistoryMailbox()
             mailbox.primaryPages = [["p-existing", "p-unread"]]
             mailbox.primary["p-unread"] = message("p-unread", "<mark-unread@example.test>")
@@ -72,9 +76,9 @@ extension CLIIntegrationTests {
                     "history": [
                         [
                             "id": "101", "messagesAdded": [["message": ["id": "p-new"]]],
-                            "labelsAdded": [label("p-new", "UNREAD"), label("p-unread", "UNREAD")],
-                        ], ["id": "102", "labelsAdded": [label("p-existing", "UNREAD")]],
-                    ],
+                            "labelsAdded": [label("p-new", "UNREAD"), label("p-unread", "UNREAD")]
+                        ], ["id": "102", "labelsAdded": [label("p-existing", "UNREAD")]]
+                    ]
                 ]
             )
             mailbox.history[HistoryPage("100", "second")] = GmailResponse(503)
@@ -91,9 +95,9 @@ extension CLIIntegrationTests {
                         ["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]],
                         [
                             "id": "109", "messages": [["id": "p-existing", "labelIds": ["UNREAD"]]],
-                            "labelsAdded": [label("p-existing", "STARRED")],
-                        ],
-                    ],
+                            "labelsAdded": [label("p-existing", "STARRED")]
+                        ]
+                    ]
                 ]
             )
             try relay.success("poll")
@@ -110,8 +114,8 @@ extension CLIIntegrationTests {
                     "historyId": "114",
                     "history": [
                         ["id": "111", "labelsRemoved": [label("p-new", "UNREAD")]],
-                        ["id": "113", "labelsRemoved": [label("p-unread", "UNREAD")]],
-                    ],
+                        ["id": "113", "labelsRemoved": [label("p-unread", "UNREAD")]]
+                    ]
                 ]
             )
             try relay.success("poll")
@@ -131,12 +135,13 @@ extension CLIIntegrationTests {
             #expect(
                 pages == [
                     HistoryPage("100"), HistoryPage("100", "second"), HistoryPage("100"),
-                    HistoryPage("100", "second"), HistoryPage("110"),
+                    HistoryPage("100", "second"), HistoryPage("110")
                 ]
             )
         }
 
-        @Test func deletionRetiresPendingChangeAndRemovesMessageFromIndex() throws {
+        @Test
+        func deletionRetiresPendingChangeAndRemovesMessageFromIndex() throws {
             let mailbox = HistoryMailbox()
             let server = try FakeGmail(mailbox.response(to:))
             defer { #expect(server.requests.allSatisfy { $0.method == "GET" && $0.body.isEmpty }) }
@@ -154,8 +159,8 @@ extension CLIIntegrationTests {
                     "historyId": "115",
                     "history": [
                         ["id": "112", "messagesDeleted": [["message": ["id": "p-existing"]]]],
-                        ["id": "115", "labelsAdded": [label("p-existing", "UNREAD")]],
-                    ],
+                        ["id": "115", "labelsAdded": [label("p-existing", "UNREAD")]]
+                    ]
                 ]
             )
             let status = try relay.success("poll")
@@ -164,7 +169,8 @@ extension CLIIntegrationTests {
             #expect(!status.contains("p-existing"))
         }
 
-        @Test func expiredCheckpointLatchesGapWithPendingUpdates() throws {
+        @Test
+        func expiredCheckpointLatchesGapWithPendingUpdates() throws {
             let mailbox = HistoryMailbox()
             let server = try FakeGmail(mailbox.response(to:))
             defer { #expect(server.requests.allSatisfy { $0.method == "GET" && $0.body.isEmpty }) }
@@ -200,7 +206,8 @@ extension CLIIntegrationTests {
             #expect(server.requests.isEmpty)
         }
 
-        @Test func secondProcessWaitsAndReplaysAfterInterruptedPoll() throws {
+        @Test
+        func secondProcessWaitsAndReplaysAfterInterruptedPoll() throws {
             let waitingOnPage = TestSignal()
             let competingRequest = TestSignal()
             let releaseFirstResponse = TestSignal()
@@ -210,7 +217,7 @@ extension CLIIntegrationTests {
                 [
                     "historyId": "108",
                     "nextPageToken": "blocked",
-                    "history": [["id": "102", "labelsRemoved": [label("p-existing", "UNREAD")]]],
+                    "history": [["id": "102", "labelsRemoved": [label("p-existing", "UNREAD")]]]
                 ]
             )
             mailbox.history[HistoryPage("100", "blocked")] = GmailResponse(200, ["historyId": "110"])
@@ -252,7 +259,8 @@ extension CLIIntegrationTests {
             #expect(server.requests.allSatisfy { $0.method == "GET" && $0.body.isEmpty })
         }
 
-        @Test func statePathRejectsAccountOrEnvironmentChanges() throws {
+        @Test
+        func statePathRejectsAccountOrEnvironmentChanges() throws {
             let mailbox = HistoryMailbox()
             let server = try FakeGmail(mailbox.response(to:))
             var configuration = RelayConfiguration(server.baseURL)

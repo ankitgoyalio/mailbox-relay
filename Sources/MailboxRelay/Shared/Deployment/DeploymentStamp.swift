@@ -1,3 +1,5 @@
+// DeploymentStamp.swift
+
 import Foundation
 #if os(macOS)
 import CryptoKit

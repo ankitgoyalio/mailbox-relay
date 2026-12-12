@@ -1,9 +1,12 @@
+// ApplyCLITests.swift
+
 import Foundation
 import Testing
 
 extension CLIIntegrationTests {
     struct ApplyCLITests {
-        @Test func appliesLatestChangesToIndividualSecondaryMessages() throws {
+        @Test
+        func appliesLatestChangesToIndividualSecondaryMessages() throws {
             let mailbox = ApplyMailbox()
 
             let server = try FakeGmail(mailbox.response(to:))
@@ -19,9 +22,9 @@ extension CLIIntegrationTests {
                         ["id": "101", "labelsAdded": [label("p-existing", "UNREAD")]],
                         [
                             "id": "105", "labelsRemoved": [label("p-existing", "UNREAD")],
-                            "labelsAdded": [label("p-unread", "UNREAD")],
-                        ],
-                    ],
+                            "labelsAdded": [label("p-unread", "UNREAD")]
+                        ]
+                    ]
                 ]
             )
             try #expect(config.success("apply").contains("Pending updates: 0"))
@@ -42,7 +45,8 @@ extension CLIIntegrationTests {
             #expect(mailbox.secondary["s-read"]?.labels.contains("UNREAD") == true)
         }
 
-        @Test func retriesEmptySearchForAnHourAndLaterChangeReopensLookup() throws {
+        @Test
+        func retriesEmptySearchForAnHourAndLaterChangeReopensLookup() throws {
             final class DelayedMailbox: ApplyMailbox {
                 var searchFailure = false
 
@@ -121,7 +125,8 @@ extension CLIIntegrationTests {
             try #expect(gmailWrites(server.requests) == [["addLabelIds": ["UNREAD"]]])
         }
 
-        @Test func transientLookupFailureDoesNotMarkACounterpartMissing() throws {
+        @Test
+        func transientLookupFailureDoesNotMarkACounterpartMissing() throws {
             let mailbox = ApplyMailbox()
             var searchFailure = true
 
@@ -156,7 +161,8 @@ extension CLIIntegrationTests {
             try #expect(gmailWrites(server.requests) == [["removeLabelIds": ["UNREAD"]]])
         }
 
-        @Test func retriesSameLabelStateAfterUnusableSuccessResponse() throws {
+        @Test
+        func retriesSameLabelStateAfterUnusableSuccessResponse() throws {
             final class InterruptedMailbox: ApplyMailbox {
                 var interrupt = true
 
@@ -190,9 +196,9 @@ extension CLIIntegrationTests {
                     "history": [
                         [
                             "id": "105", "labelsRemoved": [label("p-existing", "UNREAD")],
-                            "labelsAdded": [label("p-unread", "UNREAD")],
+                            "labelsAdded": [label("p-unread", "UNREAD")]
                         ]
-                    ],
+                    ]
                 ]
             )
             mailbox.history[HistoryPage("105")] = GmailResponse(200, ["historyId": "105"])
@@ -211,18 +217,19 @@ extension CLIIntegrationTests {
             #expect(!status.contains(lastSuccess))
             try #expect(
                 gmailWrites(server.requests) == [
-                    ["removeLabelIds": ["UNREAD"]], ["addLabelIds": ["UNREAD"]], ["removeLabelIds": ["UNREAD"]],
+                    ["removeLabelIds": ["UNREAD"]], ["addLabelIds": ["UNREAD"]], ["removeLabelIds": ["UNREAD"]]
                 ]
             )
             #expect(mailbox.secondary["s-read"]?.labels == ["STARRED"])
         }
 
-        @Test func skipsUnusableAndNonuniquePairsIncludingSpamAndTrash() throws {
+        @Test
+        func skipsUnusableAndNonuniquePairsIncludingSpamAndTrash() throws {
             let mailbox = ApplyMailbox()
             for item in [
                 message("p-duplicate", "<existing@example.test>", "TRASH"),
                 message("p-unusable", "not-a-message-id"), message("p-spam", "<spam@example.test>", "SPAM"),
-                message("p-trash-pair", "<trash-pair@example.test>"),
+                message("p-trash-pair", "<trash-pair@example.test>")
             ] {
                 mailbox.primary[item.id] = item
             }
@@ -243,9 +250,9 @@ extension CLIIntegrationTests {
                         [
                             "id": "105",
                             "labelsRemoved": ["p-existing", "p-unread", "p-unusable", "p-spam", "p-trash-pair"].map
-                                { item in label(item, "UNREAD") },
+                                { item in label(item, "UNREAD") }
                         ]
-                    ],
+                    ]
                 ]
             )
             try config.success("apply")
@@ -256,7 +263,8 @@ extension CLIIntegrationTests {
             #expect(server.requests.allSatisfy { request in request.method == "GET" })
         }
 
-        @Test func historyGapPreservesAlreadyQueuedUpdates() throws {
+        @Test
+        func historyGapPreservesAlreadyQueuedUpdates() throws {
             let mailbox = ApplyMailbox()
 
             let server = try FakeGmail(mailbox.response(to:))
@@ -285,7 +293,8 @@ extension CLIIntegrationTests {
             #expect(server.requests.isEmpty)
         }
 
-        @Test func applyLockCoversSecondaryModify() throws {
+        @Test
+        func applyLockCoversSecondaryModify() throws {
             let modifying = TestSignal()
             let release = TestSignal()
             let competingProfile = TestSignal()
@@ -305,7 +314,7 @@ extension CLIIntegrationTests {
                 200,
                 [
                     "historyId": "105",
-                    "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]],
+                    "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]
                 ]
             )
             mailbox.history[HistoryPage("105")] = GmailResponse(200, ["historyId": "105"])
@@ -329,7 +338,8 @@ extension CLIIntegrationTests {
             try #expect(config.success("status").contains("Pending updates: 0"))
         }
 
-        @Test func applyRequiresALoopbackFixture() throws {
+        @Test
+        func applyRequiresALoopbackFixture() throws {
 
             var configuration = RelayConfiguration("https://gmail.googleapis.com")
             let config = try RelayCLI(configuration)

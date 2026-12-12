@@ -1,3 +1,5 @@
+// FakeGmail.swift
+
 import Foundation
 import Network
 
@@ -43,7 +45,7 @@ struct GmailResponse {
         let headers = headers.merging([
             "Content-Type": "application/json",
             "Content-Length": String(payload.count),
-            "Connection": "close",
+            "Connection": "close"
         ]) { custom, _ in custom }
         var response = "HTTP/1.1 \(status) Fixture\r\n"
         for (name, value) in headers {
@@ -70,8 +72,9 @@ final class FakeGmail: @unchecked Sendable {
         let ready = DispatchSemaphore(value: 0)
         listener.stateUpdateHandler = { state in
             switch state {
-            case .ready, .failed: ready.signal()
-            default: break
+                case .ready, .failed: ready.signal()
+
+                default: break
             }
         }
         listener.newConnectionHandler = { [weak self] connection in

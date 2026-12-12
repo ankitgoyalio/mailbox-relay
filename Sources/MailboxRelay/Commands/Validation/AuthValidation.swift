@@ -1,3 +1,5 @@
+// AuthValidation.swift
+
 enum AuthValidation {
     static func printCheckpoint(configuration: RelayConfiguration) async throws {
         let mailboxes = try await GmailAccess.verify(configuration: configuration)

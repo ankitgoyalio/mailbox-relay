@@ -1,3 +1,5 @@
+// MailboxValidation.swift
+
 import Foundation
 
 struct MailboxValidation {
@@ -98,12 +100,14 @@ struct MailboxValidation {
         var transitions: [String] = []
         for change in batch.changes {
             switch change {
-            case .delivered(let id) where id == forwarded, .deleted(let id) where id == forwarded:
-                changedMembership = true
-            case .readStatus(let id, let isUnread) where id == forwarded:
-                transitions.append(isUnread ? "unread" : "read")
-            default:
-                break
+                case .delivered(let id) where id == forwarded, .deleted(let id) where id == forwarded:
+                    changedMembership = true
+
+                case .readStatus(let id, let isUnread) where id == forwarded:
+                    transitions.append(isUnread ? "unread" : "read")
+
+                default:
+                    break
             }
         }
         let preview = try await PreviewReport.build(inventory: inventory, index: index) { identity in
@@ -147,12 +151,16 @@ struct MailboxValidation {
             switch try await MessagePairing.resolve(
                 primary: primary, primaryIDs: { _ in primaryMatches }, secondaryMatches: { _ in secondaryMatches }
             ) {
-            case .paired: outcome = "paired"
-            case .skipped(.excludedPrimary) where secondaryMatches.isEmpty, .skipped(.missingSecondary):
-                outcome = "noExactSecondaryMatch"
-            case .skipped(.excludedPrimary), .skipped(.excludedSecondary): outcome = "excludedForSpamOrTrash"
-            case .skipped(.ambiguousPrimary), .skipped(.ambiguousSecondary): outcome = "ambiguous"
-            case .skipped(.missingHeader), .skipped(.unusableHeader): outcome = "noExactPrimaryMatch"
+                case .paired: outcome = "paired"
+
+                case .skipped(.excludedPrimary) where secondaryMatches.isEmpty, .skipped(.missingSecondary):
+                    outcome = "noExactSecondaryMatch"
+
+                case .skipped(.excludedPrimary), .skipped(.excludedSecondary): outcome = "excludedForSpamOrTrash"
+
+                case .skipped(.ambiguousPrimary), .skipped(.ambiguousSecondary): outcome = "ambiguous"
+
+                case .skipped(.missingHeader), .skipped(.unusableHeader): outcome = "noExactPrimaryMatch"
             }
         } else {
             outcome = "noExactPrimaryMatch"

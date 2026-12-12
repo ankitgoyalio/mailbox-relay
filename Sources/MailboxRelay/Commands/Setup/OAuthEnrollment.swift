@@ -1,3 +1,5 @@
+// OAuthEnrollment.swift
+
 import CryptoKit
 import Darwin
 import Foundation
@@ -121,7 +123,7 @@ enum OAuthEnrollment {
         let fields = [
             "client_id": client.clientID, "redirect_uri": listener.redirectURI, "response_type": "code",
             "scope": role.scope.rawValue, "access_type": "offline", "prompt": "consent",
-            "state": state, "code_challenge": challenge, "code_challenge_method": "S256", "login_hint": email,
+            "state": state, "code_challenge": challenge, "code_challenge_method": "S256", "login_hint": email
         ]
         print()
         print("  Open the \(role.name) consent link")
@@ -134,7 +136,7 @@ enum OAuthEnrollment {
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(form([
             "client_id": client.clientID, "client_secret": client.clientSecret, "redirect_uri": listener.redirectURI,
-            "grant_type": "authorization_code", "code": code, "code_verifier": verifier,
+            "grant_type": "authorization_code", "code": code, "code_verifier": verifier
         ]).utf8)
         let (data, response): (Data, URLResponse)
         do {

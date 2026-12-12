@@ -22,4 +22,4 @@ jobs:
             --output "$tool_dir/swiftformat.zip"
           printf '%s  %s\n' "$SWIFTFORMAT_SHA256" "$tool_dir/swiftformat.zip" | shasum -a 256 --check
           unzip -q "$tool_dir/swiftformat.zip" -d "$tool_dir"
-          "$tool_dir/swiftformat" --lint Package.swift Sources Tests Deployment --reporter github-actions-log
+          "$tool_dir/swiftformat" --lint Package.swift Sources Tests Deployment --config .swiftformat --reporter github-actions-log

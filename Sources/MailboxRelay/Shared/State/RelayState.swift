@@ -1,3 +1,5 @@
+// RelayState.swift
+
 import Darwin
 import Foundation
 
@@ -119,10 +121,10 @@ struct RelayState {
             try state.checkBinding(binding)
             if try state.schemaVersion() == "1" {
                 try state.database.execute("""
-                ALTER TABLE pending_updates ADD COLUMN counterpart_missing INTEGER NOT NULL DEFAULT 0
-                    CHECK (counterpart_missing IN (0, 1));
-                PRAGMA user_version = 2;
-                """)
+                    ALTER TABLE pending_updates ADD COLUMN counterpart_missing INTEGER NOT NULL DEFAULT 0
+                        CHECK (counterpart_missing IN (0, 1));
+                    PRAGMA user_version = 2;
+                    """)
             }
         }
         return state
@@ -172,13 +174,13 @@ struct RelayState {
         try database.transaction {
             if let outcome {
                 try database.execute("""
-                CREATE TABLE IF NOT EXISTS apply_outcomes (
-                    primary_id TEXT NOT NULL,
-                    queued_at TEXT NOT NULL,
-                    outcome TEXT NOT NULL CHECK (outcome IN ('skipped', 'unmatched')),
-                    reason TEXT
-                )
-                """)
+                    CREATE TABLE IF NOT EXISTS apply_outcomes (
+                        primary_id TEXT NOT NULL,
+                        queued_at TEXT NOT NULL,
+                        outcome TEXT NOT NULL CHECK (outcome IN ('skipped', 'unmatched')),
+                        reason TEXT
+                    )
+                    """)
                 try database.run(
                     "INSERT INTO apply_outcomes (primary_id, queued_at, outcome, reason) VALUES (?, ?, ?, ?)",
                     [update.primaryID, update.queuedAt, outcome.rawValue, reason]
@@ -201,9 +203,11 @@ struct RelayState {
         }
         for (outcome, count) in counts {
             switch outcome {
-            case ApplyOutcome.skipped.rawValue: report.skipped = count
-            case ApplyOutcome.unmatched.rawValue: report.unmatched = count
-            default: break
+                case ApplyOutcome.skipped.rawValue: report.skipped = count
+
+                case ApplyOutcome.unmatched.rawValue: report.unmatched = count
+
+                default: break
             }
         }
         return report
@@ -212,15 +216,15 @@ struct RelayState {
     func recordScheduledFailure(_ message: String) throws {
         try database.transaction {
             try database.execute("""
-            CREATE TABLE IF NOT EXISTS scheduled_sync_failure (
-                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-                message TEXT NOT NULL
-            )
-            """)
+                CREATE TABLE IF NOT EXISTS scheduled_sync_failure (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    message TEXT NOT NULL
+                )
+                """)
             try database.run("""
-            INSERT INTO scheduled_sync_failure (singleton, message) VALUES (1, ?)
-            ON CONFLICT (singleton) DO UPDATE SET message = excluded.message
-            """, [message])
+                INSERT INTO scheduled_sync_failure (singleton, message) VALUES (1, ?)
+                ON CONFLICT (singleton) DO UPDATE SET message = excluded.message
+                """, [message])
         }
     }
 
@@ -252,18 +256,18 @@ struct RelayState {
     func activate(from fresh: FreshCheckpoint, approval: String) throws {
         try database.transaction {
             try database.execute("""
-            CREATE TABLE IF NOT EXISTS relay_activation (
-                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-                approval TEXT NOT NULL
-            );
-            DELETE FROM pending_updates;
-            UPDATE relay_state SET last_successful_run = NULL WHERE singleton = 1;
-            """)
+                CREATE TABLE IF NOT EXISTS relay_activation (
+                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                    approval TEXT NOT NULL
+                );
+                DELETE FROM pending_updates;
+                UPDATE relay_state SET last_successful_run = NULL WHERE singleton = 1;
+                """)
             try installFreshCheckpoint(fresh, at: nil)
             try database.run("""
-            INSERT INTO relay_activation (singleton, approval) VALUES (1, ?)
-            ON CONFLICT (singleton) DO UPDATE SET approval = excluded.approval
-            """, [approval])
+                INSERT INTO relay_activation (singleton, approval) VALUES (1, ?)
+                ON CONFLICT (singleton) DO UPDATE SET approval = excluded.approval
+                """, [approval])
         }
     }
 
@@ -289,22 +293,22 @@ struct RelayState {
     ) throws -> Int {
         // Add the audit table on first use, including when recovering a pre-existing database.
         try database.execute("""
-        CREATE TABLE IF NOT EXISTS retired_pending_updates (
-            primary_id TEXT NOT NULL,
-            unread INTEGER NOT NULL CHECK (unread IN (0, 1)),
-            queued_at TEXT NOT NULL,
-            history_gap TEXT NOT NULL,
-            expired_checkpoint TEXT NOT NULL,
-            fresh_checkpoint TEXT NOT NULL,
-            retired_at TEXT NOT NULL
-        );
-        """)
+            CREATE TABLE IF NOT EXISTS retired_pending_updates (
+                primary_id TEXT NOT NULL,
+                unread INTEGER NOT NULL CHECK (unread IN (0, 1)),
+                queued_at TEXT NOT NULL,
+                history_gap TEXT NOT NULL,
+                expired_checkpoint TEXT NOT NULL,
+                fresh_checkpoint TEXT NOT NULL,
+                retired_at TEXT NOT NULL
+            );
+            """)
         try database.run("""
-        INSERT INTO retired_pending_updates (
-            primary_id, unread, queued_at, history_gap, expired_checkpoint, fresh_checkpoint, retired_at
-        )
-        SELECT primary_id, unread, queued_at, ?, ?, ?, ? FROM pending_updates
-        """, [gap, expiredCheckpoint, freshCheckpoint, timestamp])
+            INSERT INTO retired_pending_updates (
+                primary_id, unread, queued_at, history_gap, expired_checkpoint, fresh_checkpoint, retired_at
+            )
+            SELECT primary_id, unread, queued_at, ?, ?, ?, ? FROM pending_updates
+            """, [gap, expiredCheckpoint, freshCheckpoint, timestamp])
         let count = try database.query("SELECT changes()") { $0.text(0).flatMap(Int.init) }.first ?? nil
         guard let count else { throw RelayFailure("Could not count retired Pending updates.") }
         try database.execute("DELETE FROM pending_updates")
@@ -324,21 +328,23 @@ struct RelayState {
         try database.transaction {
             for change in batch.changes {
                 switch change {
-                case .delivered(let id):
-                    if let message = deliveries[id] {
-                        try primaryIndex.upsert(message)
-                    } else {
+                    case .delivered(let id):
+                        if let message = deliveries[id] {
+                            try primaryIndex.upsert(message)
+                        } else {
+                            try removePrimaryMessage(id)
+                        }
+
+                    case .deleted(let id):
                         try removePrimaryMessage(id)
-                    }
-                case .deleted(let id):
-                    try removePrimaryMessage(id)
-                case .readStatus(let id, let isUnread):
-                    guard try primaryIndex.contains(gmailID: id) else { continue }
-                    try database.run("""
-                    INSERT INTO pending_updates (primary_id, unread, queued_at) VALUES (?, ?, ?)
-                    ON CONFLICT (primary_id) DO UPDATE SET unread = excluded.unread, queued_at = excluded.queued_at,
-                        counterpart_missing = 0
-                    """, [id, isUnread ? "1" : "0", timestamp])
+
+                    case .readStatus(let id, let isUnread):
+                        guard try primaryIndex.contains(gmailID: id) else { continue }
+                        try database.run("""
+                            INSERT INTO pending_updates (primary_id, unread, queued_at) VALUES (?, ?, ?)
+                            ON CONFLICT (primary_id) DO UPDATE SET unread = excluded.unread, queued_at = excluded.queued_at,
+                                counterpart_missing = 0
+                            """, [id, isUnread ? "1" : "0", timestamp])
                 }
             }
             try recordIntake(checkpoint: batch.checkpoint, successfulAt: markRunSuccessful ? timestamp : nil)
@@ -408,26 +414,26 @@ struct RelayState {
         }
         try primaryIndex.create()
         try database.execute("""
-        CREATE TABLE relay_state (
-            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-            primary_email TEXT NOT NULL,
-            secondary_email TEXT NOT NULL,
-            service TEXT NOT NULL,
-            checkpoint TEXT,
-            last_successful_run TEXT,
-            history_gap TEXT
-        );
-        CREATE TABLE pending_updates (
-            primary_id TEXT PRIMARY KEY REFERENCES primary_identities(gmail_id),
-            unread INTEGER NOT NULL CHECK (unread IN (0, 1)),
-            queued_at TEXT NOT NULL,
-            counterpart_missing INTEGER NOT NULL DEFAULT 0 CHECK (counterpart_missing IN (0, 1))
-        ) WITHOUT ROWID;
-        PRAGMA user_version = 2;
-        """)
+            CREATE TABLE relay_state (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                primary_email TEXT NOT NULL,
+                secondary_email TEXT NOT NULL,
+                service TEXT NOT NULL,
+                checkpoint TEXT,
+                last_successful_run TEXT,
+                history_gap TEXT
+            );
+            CREATE TABLE pending_updates (
+                primary_id TEXT PRIMARY KEY REFERENCES primary_identities(gmail_id),
+                unread INTEGER NOT NULL CHECK (unread IN (0, 1)),
+                queued_at TEXT NOT NULL,
+                counterpart_missing INTEGER NOT NULL DEFAULT 0 CHECK (counterpart_missing IN (0, 1))
+            ) WITHOUT ROWID;
+            PRAGMA user_version = 2;
+            """)
         try database.run("""
-        INSERT INTO relay_state (singleton, primary_email, secondary_email, service) VALUES (1, ?, ?, ?)
-        """, [binding.primaryEmail, binding.secondaryEmail, binding.service])
+            INSERT INTO relay_state (singleton, primary_email, secondary_email, service) VALUES (1, ?, ?, ?)
+            """, [binding.primaryEmail, binding.secondaryEmail, binding.service])
     }
 
     private func checkBinding(_ binding: StateBinding) throws {
@@ -435,8 +441,8 @@ struct RelayState {
             throw RelayFailure("Unsupported relay SQLite schema version.")
         }
         let matching = try database.query("""
-        SELECT 1 FROM relay_state WHERE singleton = 1 AND primary_email = ? AND secondary_email = ? AND service = ?
-        """, [binding.primaryEmail, binding.secondaryEmail, binding.service]) { _ in true }
+            SELECT 1 FROM relay_state WHERE singleton = 1 AND primary_email = ? AND secondary_email = ? AND service = ?
+            """, [binding.primaryEmail, binding.secondaryEmail, binding.service]) { _ in true }
         guard !matching.isEmpty else {
             throw RelayFailure("Relay state belongs to a different mailbox pair or Gmail environment.")
         }

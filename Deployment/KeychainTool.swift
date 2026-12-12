@@ -1,3 +1,5 @@
+// KeychainTool.swift
+
 import Darwin
 import Foundation
 import Security
@@ -24,32 +26,38 @@ enum KeychainTool {
         do {
             let arguments = Array(CommandLine.arguments.dropFirst())
             switch arguments.first {
-            case "enroll" where arguments.count == 2 && KeychainProbe.accounts.contains(arguments[1]) &&
+                case "enroll" where arguments.count == 2 && KeychainProbe.accounts.contains(arguments[1]) &&
                 getuid() == 0 && geteuid() == 0:
-                let credential = [
-                    "clientID": try readSecret("OAuth client ID: "),
-                    "clientSecret": try readSecret("OAuth client secret: "),
-                    "refreshToken": try readSecret("OAuth refresh token: "),
-                ]
-                _ = try enroll(account: arguments[1], credential: credential)
-                print("Enrolled the \(arguments[1]) item in the System Keychain.")
-            case "enroll-pair" where arguments.count == 1 && getuid() == 0 && geteuid() == 0:
-                try enrollPair()
-            case "enroll-login-pair" where arguments.count == 2 && getuid() != 0 && getuid() == geteuid():
-                try enrollPair(loginExecutable: arguments[1])
-            case "probe" where arguments.count == 1 && getuid() != 0 && getuid() == geteuid():
-                try probe()
-            default:
-                throw Failure.usage
+                    let credential = [
+                        "clientID": try readSecret("OAuth client ID: "),
+                        "clientSecret": try readSecret("OAuth client secret: "),
+                        "refreshToken": try readSecret("OAuth refresh token: ")
+                    ]
+                    _ = try enroll(account: arguments[1], credential: credential)
+                    print("Enrolled the \(arguments[1]) item in the System Keychain.")
+
+                case "enroll-pair" where arguments.count == 1 && getuid() == 0 && geteuid() == 0:
+                    try enrollPair()
+
+                case "enroll-login-pair" where arguments.count == 2 && getuid() != 0 && getuid() == geteuid():
+                    try enrollPair(loginExecutable: arguments[1])
+
+                case "probe" where arguments.count == 1 && getuid() != 0 && getuid() == geteuid():
+                    try probe()
+
+                default:
+                    throw Failure.usage
             }
         } catch let failure as SystemKeychain.Failure {
             FileHandle.standardError.write(Data("Keychain operation failed (Security status \(failure.status)).\n".utf8))
             exit(1)
         } catch {
             let message = switch error {
-            case Failure.usage: "Run enroll primary or enroll secondary as root, or probe as the digest identity."
-            case Failure.input: "Credential entry failed. Check the enrollment input."
-            default: "Credential denial could not be established. Review the probe results."
+                case Failure.usage: "Run enroll primary or enroll secondary as root, or probe as the digest identity."
+
+                case Failure.input: "Credential entry failed. Check the enrollment input."
+
+                default: "Credential denial could not be established. Review the probe results."
             }
             FileHandle.standardError.write(Data("\(message)\n".utf8))
             exit(1)
@@ -61,7 +69,7 @@ enum KeychainTool {
         var data = Data()
         while let chunk = try input.read(upToCount: 4096), !chunk.isEmpty {
             data.append(chunk)
-            guard data.count <= 16_384 else { throw Failure.input }
+            guard data.count <= 16384 else { throw Failure.input }
         }
         guard let pair = try? JSONDecoder().decode(Enrollment.self, from: data),
               pair.primary["refreshToken"] != pair.secondary["refreshToken"] else { throw Failure.input }
@@ -107,7 +115,7 @@ enum KeychainTool {
             kSecAttrAccess as String: access,
             kSecUseKeychain as String: keychain,
             kSecValueData as String: try JSONEncoder().encode(credential),
-            kSecReturnPersistentRef as String: true,
+            kSecReturnPersistentRef as String: true
         ]
         var reference: CFTypeRef?
         try SystemKeychain.check(SecItemAdd(item as CFDictionary, &reference))

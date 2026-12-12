@@ -1,3 +1,5 @@
+// LiveOAuth.swift
+
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -78,7 +80,7 @@ struct GoogleRefresh: GmailGrantProvider {
             ("grant_type", "refresh_token"),
             ("client_id", credential.clientID),
             ("client_secret", credential.clientSecret),
-            ("refresh_token", credential.refreshToken),
+            ("refresh_token", credential.refreshToken)
         ]
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
         let body = fields.compactMap { key, value in

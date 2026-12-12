@@ -1,9 +1,12 @@
+// RecoveryCLITests.swift
+
 import Foundation
 import Testing
 
 extension CLIIntegrationTests {
     struct RecoveryCLITests {
-        @Test func recoveryReportShowsPendingRetirementAndMismatchWithoutResuming() throws {
+        @Test
+        func recoveryReportShowsPendingRetirementAndMismatchWithoutResuming() throws {
             let (relay, _, server) = try relayWithGap()
             defer { #expect(server.requests.allSatisfy { $0.method == "GET" && $0.body.isEmpty }) }
             let before = try relay.success("status")
@@ -28,7 +31,8 @@ extension CLIIntegrationTests {
             #expect(server.requests.isEmpty)
         }
 
-        @Test func approvedRecoveryRetiresOldUpdatesAndOnlyQueuesLaterChanges() throws {
+        @Test
+        func approvedRecoveryRetiresOldUpdatesAndOnlyQueuesLaterChanges() throws {
             let (relay, mailbox, server) = try relayWithGap()
             defer { #expect(server.requests.allSatisfy { $0.method == "GET" && $0.body.isEmpty }) }
             let before = try relay.success("status")
@@ -54,7 +58,7 @@ extension CLIIntegrationTests {
                 200,
                 [
                     "historyId": "205",
-                    "history": [["id": "205", "labelsRemoved": [label("p-during-gap", "UNREAD")]]],
+                    "history": [["id": "205", "labelsRemoved": [label("p-during-gap", "UNREAD")]]]
                 ]
             )
             status = try relay.success("poll")
@@ -64,7 +68,8 @@ extension CLIIntegrationTests {
             #expect(!status.contains("p-existing"))
         }
 
-        @Test func failedInventoryLeavesTheGapAndPendingUpdatesIntact() throws {
+        @Test
+        func failedInventoryLeavesTheGapAndPendingUpdatesIntact() throws {
             final class UnavailableInventory: HistoryMailbox {
                 override func respond(_ request: GmailRequest) -> GmailResponse {
                     if currentHistoryID == "200", request.path == messagesPath {
@@ -88,7 +93,8 @@ extension CLIIntegrationTests {
             #expect(recovered.contains("Retired Pending updates: 1"))
         }
 
-        @Test func pollWaitsForRecoveryThenUsesFreshCheckpoint() throws {
+        @Test
+        func pollWaitsForRecoveryThenUsesFreshCheckpoint() throws {
             let inventoryRequested = TestSignal()
             let releaseInventory = TestSignal()
 
@@ -148,7 +154,7 @@ extension CLIIntegrationTests {
                 200,
                 [
                     "historyId": "107",
-                    "history": [["id": "107", "labelsRemoved": [label("p-existing", "UNREAD")]]],
+                    "history": [["id": "107", "labelsRemoved": [label("p-existing", "UNREAD")]]]
                 ]
             )
             try relay.success("poll")

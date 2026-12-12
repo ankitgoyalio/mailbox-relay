@@ -1,3 +1,5 @@
+// ValidationCLITests.swift
+
 import Foundation
 import Testing
 
@@ -33,7 +35,7 @@ func writeValidationPlan(to file: URL, start: String, identities: [String: Strin
             "samples": identities.mapValues { identity in
                 let header = "<\(identity)@example.test>"
                 return ["primaryMessageID": header, "secondaryMessageID": header]
-            },
+            }
         ],
         to: file
     )
@@ -41,7 +43,8 @@ func writeValidationPlan(to file: URL, start: String, identities: [String: Strin
 
 extension CLIIntegrationTests {
     struct ValidationCLITests {
-        @Test func reportsRedactedCountsAndBothHistoryTransitions() throws {
+        @Test
+        func reportsRedactedCountsAndBothHistoryTransitions() throws {
             let result = try validate([event(101, "labelsRemoved"), event(108, "labelsAdded")])
             let report = try ValidationReport.decode(result.successful())
             #expect(report.environment == "fixture")
@@ -58,7 +61,8 @@ extension CLIIntegrationTests {
             }
         }
 
-        @Test func doesNotPassAmbiguousDeliveryOrTreatInitialLabelsAsATransition() throws {
+        @Test
+        func doesNotPassAmbiguousDeliveryOrTreatInitialLabelsAsATransition() throws {
             var delivery = event(101, "labelsRemoved")
             delivery["messagesAdded"] = [["message": ["id": "primary-forwarded"]]]
             let result = try validate([delivery, event(108, "labelsAdded")], ambiguous: true)
@@ -79,7 +83,8 @@ extension CLIIntegrationTests {
             #expect(report.forwardedExampleChangedMembership)
         }
 
-        @Test func rejectsASecondaryMessageWithADifferentHeader() throws {
+        @Test
+        func rejectsASecondaryMessageWithADifferentHeader() throws {
             let result = try validate(
                 [event(101, "labelsRemoved"), event(108, "labelsAdded")],
                 thirdMatch: "<Direct-with-filter@example.test>"
@@ -92,7 +97,8 @@ extension CLIIntegrationTests {
             #expect(match.secondaryMatches == 0)
         }
 
-        @Test func deploymentVerificationRejectsFixturesWithoutNetworkRequests() throws {
+        @Test
+        func deploymentVerificationRejectsFixturesWithoutNetworkRequests() throws {
             let server = try FakeGmail { _ in GmailResponse(500) }
             let relay = try RelayCLI(RelayConfiguration(server.baseURL))
             let result = try relay.run("verify-deployment")
@@ -101,7 +107,8 @@ extension CLIIntegrationTests {
             #expect(server.requests.isEmpty)
         }
 
-        @Test func livePollChecksTheInstalledIdentityBeforeCreatingState() throws {
+        @Test
+        func livePollChecksTheInstalledIdentityBeforeCreatingState() throws {
             var configuration = RelayConfiguration("http://127.0.0.1:8080")
             configuration.fixture = nil
             let relay = try RelayCLI(configuration)
@@ -113,7 +120,8 @@ extension CLIIntegrationTests {
             try #expect(relay.scratch.contents() == ["relay.json"])
         }
 
-        @Test func rejectsLiveCredentialsBeforeKeychainLookupForANonServiceUser() throws {
+        @Test
+        func rejectsLiveCredentialsBeforeKeychainLookupForANonServiceUser() throws {
             var configuration = RelayConfiguration("http://127.0.0.1:8080")
             configuration.fixture = nil
             let relay = try RelayCLI(configuration)
@@ -131,7 +139,7 @@ extension CLIIntegrationTests {
             let identities = [
                 "forwarded": "forwarded",
                 "directWithoutFilter": "direct",
-                "directWithFilter": "direct-with-filter",
+                "directWithFilter": "direct-with-filter"
             ]
             let primary = identities.sorted { $0.key < $1.key }.map { delivery, identity in
                 message("primary-\(delivery)", "<\(identity)@example.test>", "UNREAD")
@@ -139,7 +147,7 @@ extension CLIIntegrationTests {
             var secondary = [
                 message("secondary-forwarded", "<forwarded@example.test>"),
                 message("secondary-directWithoutFilter", "<direct@example.test>", "UNREAD"),
-                message("secondary-directWithFilter", thirdMatch),
+                message("secondary-directWithFilter", thirdMatch)
             ]
             if ambiguous {
                 secondary.append(message("secondary-duplicate", "<direct@example.test>", "TRASH"))

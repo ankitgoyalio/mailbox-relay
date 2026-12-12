@@ -1,3 +1,5 @@
+// SQLiteDatabase.swift
+
 import SQLite3
 
 final class SQLiteDatabase {
@@ -20,7 +22,7 @@ final class SQLiteDatabase {
             throw RelayFailure("Could not open relay SQLite storage (SQLite \(result)).")
         }
         handle = database
-        sqlite3_busy_timeout(handle, 5_000)
+        sqlite3_busy_timeout(handle, 5000)
     }
 
     deinit { sqlite3_close(handle) }

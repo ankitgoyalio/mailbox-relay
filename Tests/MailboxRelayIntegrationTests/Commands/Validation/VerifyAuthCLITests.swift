@@ -1,9 +1,12 @@
+// VerifyAuthCLITests.swift
+
 import Foundation
 import Testing
 
 extension CLIIntegrationTests {
     struct VerifyAuthCLITests {
-        @Test func verifiesBothMailboxesThroughReadOnlyProfileRequests() throws {
+        @Test
+        func verifiesBothMailboxesThroughReadOnlyProfileRequests() throws {
             let server = try FakeGmail(profiles)
             let result = try RelayCLI(RelayConfiguration(server.baseURL)).run("verify-auth")
 
@@ -15,12 +18,13 @@ extension CLIIntegrationTests {
             #expect(
                 server.requests == [
                     GmailRequest("GET", profilePath, "Bearer \(primaryToken)"),
-                    GmailRequest("GET", profilePath, "Bearer \(secondaryToken)"),
+                    GmailRequest("GET", profilePath, "Bearer \(secondaryToken)")
                 ]
             )
         }
 
-        @Test func reportsWhenBothGrantsAreSwapped() throws {
+        @Test
+        func reportsWhenBothGrantsAreSwapped() throws {
             func swappedProfiles(_ request: GmailRequest) -> GmailResponse {
                 let email =
                     ["Bearer \(primaryToken)": secondaryEmail, "Bearer \(secondaryToken)": primaryEmail][
@@ -38,7 +42,8 @@ extension CLIIntegrationTests {
             #expect(server.requests.map { request in request.method } == ["GET", "GET"])
         }
 
-        @Test func reportsTheAccountMismatchWithoutPrintingTheProfileResponse() throws {
+        @Test
+        func reportsTheAccountMismatchWithoutPrintingTheProfileResponse() throws {
             func mismatchedProfile(_ request: GmailRequest) -> GmailResponse {
                 if request.authorization == "Bearer \(secondaryToken)" {
                     return GmailResponse(200, ["emailAddress": "another@example.test", "historyId": "50"])
@@ -59,7 +64,8 @@ extension CLIIntegrationTests {
             #expect(server.requests.map { request in request.method } == ["GET", "GET"])
         }
 
-        @Test func requiresBothGrantsBeforeContactingGmail() throws {
+        @Test
+        func requiresBothGrantsBeforeContactingGmail() throws {
             let server = try FakeGmail(profiles)
             var configuration = RelayConfiguration(server.baseURL)
             configuration.fixture?["secondary"] = nil
@@ -70,10 +76,11 @@ extension CLIIntegrationTests {
             #expect(server.requests.isEmpty)
         }
 
-        @Test func requiresTheExactScopeForEachMailbox() throws {
+        @Test
+        func requiresTheExactScopeForEachMailbox() throws {
             for (role, mailbox, incorrectScopes, requiredScope) in [
                 ("primary", "Primary", ["gmail.metadata", "gmail.modify"], "gmail.metadata"),
-                ("secondary", "Secondary", ["gmail.metadata"], "gmail.modify"),
+                ("secondary", "Secondary", ["gmail.metadata"], "gmail.modify")
             ] {
                 let server = try FakeGmail(profiles)
                 var configuration = RelayConfiguration(server.baseURL)
@@ -90,7 +97,8 @@ extension CLIIntegrationTests {
             }
         }
 
-        @Test func reportsRejectedGrantWithoutEchoingTheHttpResponseBody() throws {
+        @Test
+        func reportsRejectedGrantWithoutEchoingTheHttpResponseBody() throws {
             let server = try FakeGmail({ _ in GmailResponse(401, ["error": primaryToken]) })
             let result = try RelayCLI(RelayConfiguration(server.baseURL)).run("verify-auth")
 
@@ -100,11 +108,12 @@ extension CLIIntegrationTests {
             #expect(server.requests.map { request in request.method } == ["GET"])
         }
 
-        @Test func rejectsFixtureUrlsOutsideALoopbackHttpOrigin() throws {
+        @Test
+        func rejectsFixtureUrlsOutsideALoopbackHttpOrigin() throws {
             for url in [
                 "https://gmail.googleapis.com", "http://localhost:8080", "http://127.0.0.1:8080@192.0.2.1:8080",
                 "http://user@127.0.0.1:8080", "http://127.0.0.1", "http://127.0.0.1:8080/path",
-                "http://127.0.0.1:8080?different=origin", "http://127.0.0.1:8080/#fragment",
+                "http://127.0.0.1:8080?different=origin", "http://127.0.0.1:8080/#fragment"
             ] {
                 let result = try RelayCLI(RelayConfiguration(url)).run("verify-auth")
 
@@ -113,7 +122,8 @@ extension CLIIntegrationTests {
             }
         }
 
-        @Test func doesNotFollowAFixtureRedirect() throws {
+        @Test
+        func doesNotFollowAFixtureRedirect() throws {
             let redirectURLServer = try FakeGmail(profiles)
             let redirectURL = redirectURLServer.baseURL
             func redirect(_: GmailRequest) -> GmailResponse {

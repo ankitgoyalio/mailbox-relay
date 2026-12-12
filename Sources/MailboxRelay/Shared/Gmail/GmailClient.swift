@@ -1,3 +1,5 @@
+// GmailClient.swift
+
 import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
@@ -192,14 +194,17 @@ struct GmailClient: Sendable {
         }
         // Use a fixed operation name so error details never include message IDs or search terms.
         let operation: String? = switch segments {
-        case ["messages"]: "messages.list"
-        case ["history"]: "history.list"
-        case ["profile"]: "getProfile"
-        default:
-            if segments.first == "messages" && segments.count == 2 { "messages.get" }
-            else if segments.first == "messages" && segments.count == 3 && segments.last == "modify" {
-                "messages.modify"
-            } else { nil }
+            case ["messages"]: "messages.list"
+
+            case ["history"]: "history.list"
+
+            case ["profile"]: "getProfile"
+
+            default:
+                if segments.first == "messages" && segments.count == 2 { "messages.get" }
+                else if segments.first == "messages" && segments.count == 3 && segments.last == "modify" {
+                    "messages.modify"
+                } else { nil }
         }
         let data = try await authorizedResponse(for: request, operation: operation)
         do {
@@ -357,7 +362,7 @@ enum GmailAccess {
         configuration.urlCredentialStorage = nil
         configuration.connectionProxyDictionary = [
             "HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
-            "ProxyAutoConfigEnable": 0, "ProxyAutoDiscoveryEnable": 0,
+            "ProxyAutoConfigEnable": 0, "ProxyAutoDiscoveryEnable": 0
         ]
         return URLSession(configuration: configuration, delegate: RejectRedirects(), delegateQueue: nil)
     }

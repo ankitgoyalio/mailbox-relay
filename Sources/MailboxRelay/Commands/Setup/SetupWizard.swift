@@ -1,3 +1,5 @@
+// SetupWizard.swift
+
 import Darwin
 import Foundation
 
@@ -28,11 +30,11 @@ enum SetupWizard {
                 "Select an existing Personal project or create one for that mailbox.",
                 "Choose Desktop app, review Google's terms, and continue.",
                 "Download each client JSON before closing the dialog. Label it for its mailbox.",
-                "Save the files privately outside the repository.",
+                "Save the files privately outside the repository."
             ],
             path: "/auth/overview/personal", accounts: [
                 ConsoleAccount(role: .primary, email: primary, projectID: nil),
-                ConsoleAccount(role: .secondary, email: secondary, projectID: nil),
+                ConsoleAccount(role: .secondary, email: secondary, projectID: nil)
             ]
         )
         let primaryClient = try desktopClient(for: .primary)
@@ -48,11 +50,11 @@ enum SetupWizard {
                 "Click Enable in each project if the Gmail API is disabled.",
                 "Use each mailbox's Desktop client to authorize its scope during enrollment.",
                 "\(MailboxRole.primary.name)  \(MailboxRole.primary.scope.rawValue)",
-                "\(MailboxRole.secondary.name)  \(MailboxRole.secondary.scope.rawValue)",
+                "\(MailboxRole.secondary.name)  \(MailboxRole.secondary.scope.rawValue)"
             ],
             path: "/apis/library/gmail.googleapis.com", accounts: [
                 ConsoleAccount(role: .primary, email: primary, projectID: primaryClient.projectID),
-                ConsoleAccount(role: .secondary, email: secondary, projectID: secondaryClient.projectID),
+                ConsoleAccount(role: .secondary, email: secondary, projectID: secondaryClient.projectID)
             ]
         )
         try advance()
@@ -112,7 +114,7 @@ enum SetupWizard {
         let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         chooser.percentEncodedQueryItems = [
             URLQueryItem(name: "Email", value: account.email.addingPercentEncoding(withAllowedCharacters: unreserved)),
-            URLQueryItem(name: "continue", value: console.string!.addingPercentEncoding(withAllowedCharacters: unreserved)),
+            URLQueryItem(name: "continue", value: console.string!.addingPercentEncoding(withAllowedCharacters: unreserved))
         ]
         return chooser.string!
     }
