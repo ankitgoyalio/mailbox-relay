@@ -78,6 +78,7 @@ $name --environment
 $name --help
 ```
 
+For separately authorized validation, run `$name setup` and check `$name status`.
 Real browser consent, login Keychain refresh after relaunch, activation
 and live sync require separate [deployment validation](deployment-validation.md).
 Public promotion also requires branding and restricted-scope approval.

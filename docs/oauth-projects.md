@@ -109,7 +109,7 @@ The executable is extractable. Keep the download outside the checkout.
 For an official build, materialize only the selected input in a private
 temporary file and delete it after the build. Never pass JSON on the command
 line. Use the matching helper build and [signing steps](deployment-validation.md).
-Configured installations use `enroll-login` without client paths for both roles.
+Configured installations use `setup` without client paths for both roles.
 Plain SwiftPM builds retain the manual flow during private validation.
 
 ## Redacted evidence

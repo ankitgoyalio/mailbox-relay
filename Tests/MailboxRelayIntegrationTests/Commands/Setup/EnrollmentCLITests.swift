@@ -7,6 +7,46 @@ import Testing
 
 extension CLIIntegrationTests {
     struct EnrollmentCLITests {
+        @Test
+        func freshHomebrewSetupRegistersBeforeConsentAndUsesInstalledStatus() throws {
+            let root = try ScratchDirectory()
+            let home = root.url.resolvingSymlinksInPath()
+            #if MBRELAY_PRODUCTION
+            let name = "mbrelay", directory = "MailboxRelay-production"
+            #else
+            let name = "mbrelay-dev", directory = "MailboxRelay-dev"
+            #endif
+            let config = home.appendingPathComponent(directory + "/relay.json")
+            let job = "sh.brew.\(name)"
+            let plist = try PropertyListSerialization.data(fromPropertyList: [
+                "Label": job, "ProgramArguments": [home.appendingPathComponent("mbrelay").path, "--config", config.path, "sync"]
+            ], format: .xml, options: 0)
+            try Data().write(to: root.file("mbrelay"))
+            try Data("""
+                #!/bin/sh
+                test "$*" = "services start \(name)" && test -f "\(directory)/relay.json" || exit 1
+                cp service "\(job).plist"
+                """.utf8).write(to: root.file("brew"))
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.file("brew").path)
+            let google = try FakeGmail(consent)
+            let environment = ["MBRELAY_FIXTURE_ROOT": home.path, "MBRELAY_FIXTURE_URL": google.baseURL]
+            let input = primaryEmail + "\n" + secondaryEmail + "\n"
+            let failed = try RelayProcess(["setup"], input: input, environment: environment).wait()
+            try #require(failed.status != 0)
+            #expect(google.requests.isEmpty)
+            try plist.write(to: root.file("service"))
+            let setup = try RelayProcess(["setup"], input: input, environment: environment).wait().successful()
+            #expect(setup.contains("Writes remain paused"))
+            #expect(google.requests.compactMap { $0.query["login_hint"]?.first } == [primaryEmail, secondaryEmail])
+            let attributes = try FileManager.default.attributesOfItem(atPath: config.path)
+            #expect(attributes[.posixPermissions] as? Int == 0o600)
+            let disconnected = try RelayProcess(["--config", config.path, "disconnect"]).wait()
+            #expect(disconnected.stdout.contains("Disconnected"))
+            let status = try RelayProcess(["status"], environment: environment).wait().successful()
+            #expect(status.contains("Activation: inactive"))
+            #expect(status.contains("Run \(name) reconnect"))
+        }
+
         @Test(arguments: ["wrong account", "extra scope", "canceled"])
         func reconnectDiscardsBothGrantsWhenSecondaryConsentFails(_ problem: String) throws {
             let google = try FakeGmail { request in

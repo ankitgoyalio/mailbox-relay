@@ -51,21 +51,14 @@ enum Uninstall {
     }
 
     private static func stopService(_ installation: LoginDeployment.Homebrew) throws {
-        let job = installation.job
-        var jobInfo = stat()
-        if try installation.jobExists() { try installation.verifyJob() }
+        if try installation.jobExists() {
+            try installation.verifyJob()
+        } else if try installation.isRegistered() {
+            throw unsafe
+        }
         try installation.run(["services", "stop"])
-        let stillRegistered = RelayFailure("The relay service is still registered. Stop it and retry uninstall.")
-        guard lstat(job, &jobInfo) != 0, errno == ENOENT else { throw stillRegistered }
-        if installation.fixtureRoot == nil {
-            let check = Process()
-            check.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-            check.arguments = ["print", "gui/\(getuid())/\(LoginDeployment.label)"]
-            check.standardOutput = FileHandle.nullDevice
-            check.standardError = FileHandle.nullDevice
-            try check.run()
-            check.waitUntilExit()
-            guard check.terminationStatus != 0 else { throw stillRegistered }
+        guard try !installation.jobExists(), try !installation.isRegistered() else {
+            throw RelayFailure("The relay service is still registered. Stop it and retry uninstall.")
         }
     }
 

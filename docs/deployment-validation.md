@@ -26,16 +26,25 @@ Each directory holds its own configuration, SQLite database, lock, logs and
 approval. An untagged live configuration needs a fresh installation. Never
 point one build at the other installation or copy its approval.
 
-For a [configured release](oauth-projects.md#build-a-configured-relay-on-macos),
-skip the Personal mode wizard and replace the relay build below with the
-configured build command. Build the matching helper separately and sign both
-as described below. After installation, run `$relay setup` in a desktop
-terminal. Check the displayed addresses against the installed configuration.
+The unsuffixed pre-release data directory and Keychain service belong to a
+separate installation. Setup and removal leave those resources in place.
+
+## Set up a configured Homebrew build
+
+After installing a [configured release](oauth-projects.md#build-a-configured-relay-on-macos),
+run `mbrelay setup` in the signed-in desktop account’s terminal. For development,
+use `mbrelay-dev setup`. On first use, enter the two distinct mailbox addresses.
+Setup creates the private configuration and registers the Homebrew service.
+Retry setup after a failed start. Existing configurations keep their addresses.
+Use `mbrelay status` or `mbrelay-dev status` to check the selected installation.
+
 The system browser opens first for the Primary mailbox and then for the
 Secondary mailbox. Both use the same Desktop client. Cancel either consent
 to stop before saving. After enrollment, continue with live validation and
 explicit approval below. The manual client instructions apply only to
-unconfigured source builds.
+unconfigured source builds. For the validation commands, set `relay` to
+the command in the table, `relay_dir` to the matching directory under
+`$HOME/Library/Application Support`, and `config` to `$relay_dir/relay.json`.
 
 ## Prepare the Mac
 

@@ -6,7 +6,13 @@ Mailbox Relay syncs read status from a Primary Gmail mailbox to a Secondary
 mailbox. Homebrew runs the relay every minute while you are signed in to
 the Mac desktop. Each Gmail grant lives in a separate login Keychain item.
 
-Start the Google Cloud setup guide from the checkout.
+After installing a signed, configured Homebrew build, run `mbrelay setup`
+in a desktop terminal. Enter the two mailbox addresses and confirm each
+account in the browser. Use `mbrelay status` to check progress. Development
+builds use `mbrelay-dev`. Follow the [deployment guide](docs/deployment-validation.md)
+to validate pairing and explicitly approve sync.
+
+For an unconfigured source build, start the Google Cloud setup guide from the checkout.
 
 ```sh
 swift run mbrelay setup

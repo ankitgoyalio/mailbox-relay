@@ -51,7 +51,7 @@ enum OAuthEnrollment {
         let refreshToken: String
     }
 
-    static func runAtLogin(paths: (String, String)?, callbackPort: UInt16, roles: [MailboxRole]? = nil) async throws {
+    static func runAtLogin(paths: (String, String)?, callbackPort: UInt16, roles: [MailboxRole]? = nil, setup: Bool = false) async throws {
         if roles != nil, DesktopOAuthClient.configured == nil {
             throw RelayFailure("Reconnect requires a build configured with a Desktop client.")
         }
@@ -60,6 +60,7 @@ enum OAuthEnrollment {
         guard isatty(STDIN_FILENO) == 1, isatty(STDOUT_FILENO) == 1 else {
             throw requirement
         }
+        if setup { try SetupWizard.prepareInstallation(LoginDeployment.Homebrew()) }
         let path = LoginDeployment.configPath
         let configuration = try RelayConfiguration.load(from: path)
         guard configuration.runAtLogin == true, configuration.fixture == nil,

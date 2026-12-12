@@ -6,6 +6,7 @@ let clientArguments = DesktopOAuthClient.configured == nil ? " PRIMARY_CLIENT_JS
 let usage = """
     Environment: \(RelayBuild.environment)
     Usage: \(RelayBuild.command) setup
+           \(RelayBuild.command) status
            \(RelayBuild.command) reconnect [primary|secondary]
            \(RelayBuild.command) disconnect
            \(RelayBuild.command) uninstall
@@ -101,6 +102,21 @@ do {
         let path = LoginDeployment.configPath
         try await Disconnect.run(configuration: RelayConfiguration.load(from: path), configPath: path)
         exit(0)
+    }
+    if arguments == ["status"] || arguments == ["setup"] {
+        var installedPath = LoginDeployment.configPath
+        #if DEBUG && !MBRELAY_CONFIGURED
+        if let root = ProcessInfo.processInfo.environment["MBRELAY_FIXTURE_ROOT"] {
+            let installation = try LoginDeployment.Homebrew(fixtureRoot: URL(fileURLWithPath: root))
+            installedPath = installation.directory.appendingPathComponent("relay.json").path
+            if arguments == ["setup"] {
+                try SetupWizard.prepareInstallation(installation)
+                try await OAuthEnrollment.runFixture(configuration: RelayConfiguration.load(from: installedPath), configPath: installedPath)
+                exit(0)
+            }
+        }
+        #endif
+        if arguments == ["status"] { arguments += ["--config", installedPath] }
     }
     if arguments == ["setup"] {
         try await SetupWizard.run()

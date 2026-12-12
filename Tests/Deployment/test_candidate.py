@@ -52,6 +52,7 @@ class Candidate(unittest.TestCase):
         self.assertIn(f'url "{archive.resolve().as_uri()}"', formula)
         self.assertIn(f'sha256 "{hashlib.sha256(archive.read_bytes()).hexdigest()}"', formula)
         self.assertIn('libexec.install "mbrelay", "mbrelay-keychain", "Mailbox Relay.app"', formula)
+        self.assertIn('Library/Application Support/MailboxRelay-dev', formula)
         self.assertIn('name macos: "sh.brew.mbrelay-dev"', formula)
         self.assertIn('run [opt_libexec/"mbrelay", "--config", directory/"relay.json", "sync"]', formula)
         self.assertIn('assert_equal "development"', formula)

@@ -184,6 +184,61 @@ extension LoginDeployment {
             }
         }
 
+        func prepare(addresses: () throws -> (String, String)) throws {
+            if try jobExists() {
+                try verifyJob()
+            } else if try isRegistered() {
+                throw unsafe
+            }
+            guard mkdir(directory.path, 0o700) == 0 || errno == EEXIST else { throw unsafe }
+            let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+            guard fd >= 0 else { throw unsafe }
+            defer { close(fd) }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o077 == 0 else { throw unsafe }
+            if fstatat(fd, "relay.json", &info, AT_SYMLINK_NOFOLLOW) != 0 {
+                guard errno == ENOENT, try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty else {
+                    throw RelayFailure("Restore the missing relay configuration or finish uninstall before setup.")
+                }
+                let (primary, secondary) = try addresses()
+                var config: [String: Any] = [
+                    "primaryEmail": primary, "secondaryEmail": secondary,
+                    "environment": RelayBuild.environment, "runAtLogin": true
+                ]
+                #if DEBUG && !MBRELAY_CONFIGURED
+                if fixtureRoot != nil {
+                    guard let origin = ProcessInfo.processInfo.environment["MBRELAY_FIXTURE_URL"] else { throw unsafe }
+                    config["fixture"] = ["baseURL": origin]
+                    config.removeValue(forKey: "runAtLogin")
+                }
+                #endif
+                let data = try JSONSerialization.data(withJSONObject: config)
+                let file = openat(fd, "relay.json", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+                guard file >= 0 else { throw unsafe }
+                let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+                try handle.write(contentsOf: data)
+                try handle.close()
+            }
+            let path = directory.appendingPathComponent("relay.json").path
+            let configuration = try RelayConfiguration.load(from: path)
+            guard (configuration.fixture != nil) == (fixtureRoot != nil) else { throw unsafe }
+            if try !isRegistered() { try run(["services", "start"]) }
+            try verifyJob()
+            guard try isRegistered() else { throw RelayFailure("Homebrew did not register the login service. Retry setup.") }
+        }
+
+        func isRegistered() throws -> Bool {
+            if fixtureRoot != nil { return try jobExists() }
+            let check = Process()
+            check.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+            check.arguments = ["print", "gui/\(getuid())/\(LoginDeployment.label)"]
+            check.standardOutput = FileHandle.nullDevice
+            check.standardError = FileHandle.nullDevice
+            try check.run()
+            check.waitUntilExit()
+            return check.terminationStatus == 0
+        }
+
         func run(_ arguments: [String]) throws {
             let task = Process()
             task.executableURL = brew
@@ -204,7 +259,8 @@ extension LoginDeployment {
         }
 
         var job: String {
-            fixtureRoot?.resolvingSymlinksInPath().appendingPathComponent(LoginDeployment.label + ".plist").path ?? LoginDeployment.jobPath
+            if fixtureRoot == nil { return LoginDeployment.jobPath }
+            return directory.deletingLastPathComponent().appendingPathComponent(LoginDeployment.label + ".plist").path
         }
 
         func jobExists() throws -> Bool {
@@ -215,8 +271,8 @@ extension LoginDeployment {
         }
 
         func verifyJob() throws {
-            _ = try LoginDeployment.verifiedJob(at: job, executable: relay.path,
-                                                configuration: directory.appendingPathComponent("relay.json").path)
+            _ = try LoginDeployment.verifiedJob(at: job, executable: relay.resolvingSymlinksInPath().path,
+                                                configuration: directory.resolvingSymlinksInPath().appendingPathComponent("relay.json").path)
         }
     }
 }

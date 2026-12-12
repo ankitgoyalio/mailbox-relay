@@ -47,8 +47,9 @@ from pathlib import Path
 target = Path(sys.argv[2])
 environment = sys.argv[3]
 other = target.parent.parent / ("MailboxRelay-production" if environment == "development" else "MailboxRelay-dev")
-if other.resolve() in Path(sys.argv[1]).resolve().parents:
-    sys.exit("Choose a configuration outside the other relay installation.")
+legacy = target.parent.parent / "MailboxRelay"
+if any(path.resolve() in Path(sys.argv[1]).resolve().parents for path in (legacy, other)):
+    sys.exit("Choose a configuration outside other relay installations.")
 with open(sys.argv[1]) as source:
     original = json.load(source)
 if original.get("environment", environment) != environment:
