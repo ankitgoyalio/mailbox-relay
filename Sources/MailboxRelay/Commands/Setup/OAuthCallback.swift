@@ -55,8 +55,8 @@ final class OAuthCallback {
                 reply(client, status: "404 Not Found", body: "This is not the current Mailbox Relay consent request.")
                 continue
             }
-            let codes = items.filter { $0.name == "code" }.compactMap(\.value)
-            guard codes.count == 1, let code = codes.first, !code.isEmpty,
+            let codes = items.filter { $0.name == "code" }
+            guard codes.count == 1, let code = codes.first?.value, !code.isEmpty,
                   !items.contains(where: { $0.name == "error" }) else {
                 reply(client, status: "400 Bad Request", body: "Google authorization did not complete. Return to your terminal.")
                 throw RelayFailure("Google authorization did not complete for the \(role.name).")

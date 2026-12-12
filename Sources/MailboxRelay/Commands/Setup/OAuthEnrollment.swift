@@ -1,5 +1,6 @@
 // OAuthEnrollment.swift
 
+import AppKit
 import CryptoKit
 import Darwin
 import Foundation
@@ -76,19 +77,68 @@ enum OAuthEnrollment {
                 throw RelayFailure("Choose a separate Personal mode Desktop client JSON for each mailbox.")
             }
         }
-        let session = GmailAccess.makeSession()
-        defer { session.finishTasksAndInvalidate() }
-        let primaryGrant = try await authorize(
-            primary, role: .primary, email: configuration.primaryEmail, session: session, callbackPort: callbackPort
+        let grants = try await collectGrants(
+            primary, secondary, configuration: configuration, callbackPort: callbackPort
         )
-        let secondaryGrant = try await authorize(
-            secondary, role: .secondary, email: configuration.secondaryEmail, session: session, callbackPort: callbackPort
-        )
-        let grants = ["primary": primaryGrant, "secondary": secondaryGrant]
         let helper = relay.deletingLastPathComponent().appendingPathComponent(RelayBuild.helperName)
-        try saveGrants(JSONEncoder().encode(grants), helper: helper, relay: relay)
+        try saveGrants(grants, helper: helper, relay: relay)
         _ = try await GmailAccess.verify(configuration: configuration)
         print("Both login Keychain grants verified.")
+        print(nextSteps)
+    }
+
+    private static let saveFailure = RelayFailure("Mailbox Relay could not save both grants. Writes remain paused.")
+    private static let nextSteps = "Writes remain paused until live pairing validation and explicit activation approval."
+
+    #if DEBUG && !MBRELAY_CONFIGURED
+    // Never use installed clients, the login Keychain or a real browser in fixture mode.
+    static func runFixture(configuration: RelayConfiguration) async throws {
+        guard let fixture = configuration.fixture, configuration.runAtLogin != true else {
+            throw RelayFailure("Setup with --config requires a loopback fixture.")
+        }
+        let client = DesktopOAuthClient(projectID: "fixture", clientID: "fixture-client", clientSecret: "fixture-secret")
+        let grants = try await collectGrants(client, client, configuration: configuration, callbackPort: 0)
+        let session = GmailAccess.makeSession()
+        defer { session.finishTasksAndInvalidate() }
+        var request = URLRequest(url: fixture.baseURL.appendingPathComponent("enroll-login-pair"))
+        request.httpMethod = "POST"
+        request.httpBody = grants
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (_, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 204 else {
+            throw saveFailure
+        }
+        print(nextSteps)
+    }
+    #endif
+
+    private static func collectGrants(
+        _ primary: DesktopOAuthClient, _ secondary: DesktopOAuthClient,
+        configuration: RelayConfiguration, callbackPort: UInt16
+    ) async throws -> Data {
+        print("Primary mailbox (\(configuration.primaryEmail)): read message metadata and read status (gmail.metadata).")
+        print("Secondary mailbox (\(configuration.secondaryEmail)): update read status on paired messages (gmail.modify).")
+        print("Confirm each account in your browser. Cancel either consent to stop before saving.")
+        let session = GmailAccess.makeSession()
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let primaryGrant = try await authorize(
+                primary, role: .primary, email: configuration.primaryEmail, session: session,
+                callbackPort: callbackPort, fixture: configuration.fixture
+            )
+            let secondaryGrant = try await authorize(
+                secondary, role: .secondary, email: configuration.secondaryEmail, session: session,
+                callbackPort: callbackPort, fixture: configuration.fixture
+            )
+            guard primaryGrant.refreshToken != secondaryGrant.refreshToken else {
+                throw RelayFailure("The Primary mailbox and Secondary mailbox require separate refresh tokens.")
+            }
+            return try JSONEncoder().encode(["primary": primaryGrant, "secondary": secondaryGrant])
+        } catch let failure as RelayFailure {
+            throw RelayFailure("\(failure.message) No grants were saved.")
+        } catch {
+            throw RelayFailure("Could not complete authorization. No grants were saved.")
+        }
     }
 
     private static func saveGrants(_ data: Data, helper: URL, relay: URL) throws {
@@ -112,26 +162,44 @@ enum OAuthEnrollment {
         }
         process.waitUntilExit()
         guard process.terminationReason == .exit, process.terminationStatus == 0 else {
-            throw RelayFailure("The login Keychain helper could not save both grants.")
+            throw saveFailure
         }
     }
 
     private static func authorize(
-        _ client: DesktopOAuthClient, role: MailboxRole, email: String, session: URLSession, callbackPort: UInt16 = 0
+        _ client: DesktopOAuthClient, role: MailboxRole, email: String, session: URLSession,
+        callbackPort: UInt16, fixture: FixtureConfiguration?
     ) async throws -> Credential {
         let listener = try OAuthCallback(port: callbackPort)
         let state = randomURLToken()
         let verifier = randomURLToken()
         let challenge = base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
         let url = authorizationURL(client, role: role, email: email, redirectURI: listener.redirectURI,
-                                   state: state, challenge: challenge)
-        print()
-        print("  Open the \(role.name) consent link")
-        print("    \(url)")
+                                   state: state, challenge: challenge, origin: fixture?.baseURL)
+        print("  Authorize the \(role.name) in your browser.")
         fflush(nil)
+        if fixture != nil {
+            #if DEBUG && !MBRELAY_CONFIGURED
+            let (_, response) = try await session.data(from: url)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                throw RelayFailure("Could not open fixture consent.")
+            }
+            #else
+            throw RelayFailure("Fixture consent is unavailable.")
+            #endif
+        } else if callbackPort != 0 || DesktopOAuthClient.configured == nil {
+            // Preserve manual enrollment and explicit SSH port forwarding.
+            print("    \(url.absoluteString)")
+            fflush(nil)
+        } else {
+            guard NSWorkspace.shared.open(url) else {
+                throw RelayFailure("Could not open the system browser for the \(role.name).")
+            }
+        }
         let code = try listener.waitForCode(state: state, role: role)
 
-        let request = exchangeRequest(client, redirectURI: listener.redirectURI, code: code, verifier: verifier)
+        let request = exchangeRequest(client, redirectURI: listener.redirectURI, code: code, verifier: verifier,
+                                      origin: fixture?.baseURL)
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await session.data(for: request)
@@ -151,27 +219,31 @@ enum OAuthEnrollment {
             throw RelayFailure("Google did not return a durable offline grant for the \(role.name).")
         }
         let grant = GmailGrant(accessToken: token.access_token, scopes: Set(token.scope.split(separator: " ").map(String.init)))
-        try await GmailAccess.verifyEnrollment(grant, role: role, email: email, session: session)
+        try await GmailAccess.verifyEnrollment(
+            grant, role: role, email: email, session: session,
+            baseURL: fixture?.baseURL ?? URL(string: "https://gmail.googleapis.com")!
+        )
         print("  Verified the \(role.name) and its requested scope.")
         return Credential(clientID: client.clientID, clientSecret: client.clientSecret, refreshToken: refresh)
     }
 
     private static func authorizationURL(
         _ client: DesktopOAuthClient, role: MailboxRole, email: String, redirectURI: String,
-        state: String, challenge: String
-    ) -> String {
+        state: String, challenge: String, origin: URL? = nil
+    ) -> URL {
         let fields = [
             "client_id": client.clientID, "redirect_uri": redirectURI, "response_type": "code",
             "scope": role.scope.rawValue, "access_type": "offline", "prompt": "consent",
             "state": state, "code_challenge": challenge, "code_challenge_method": "S256", "login_hint": email
         ]
-        return "https://accounts.google.com/o/oauth2/v2/auth?\(form(fields))"
+        let base = origin ?? URL(string: "https://accounts.google.com")!
+        return URL(string: "/o/oauth2/v2/auth?\(form(fields))", relativeTo: base)!.absoluteURL
     }
 
     private static func exchangeRequest(
-        _ client: DesktopOAuthClient, redirectURI: String, code: String, verifier: String
+        _ client: DesktopOAuthClient, redirectURI: String, code: String, verifier: String, origin: URL? = nil
     ) -> URLRequest {
-        var request = URLRequest(url: URL(string: "https://oauth2.googleapis.com/token")!)
+        var request = URLRequest(url: (origin ?? URL(string: "https://oauth2.googleapis.com")!).appendingPathComponent("token"))
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(form([
@@ -194,7 +266,7 @@ enum OAuthEnrollment {
             let request = exchangeRequest(client, redirectURI: redirect, code: "test", verifier: "test")
             var body = URLComponents()
             body.percentEncodedQuery = request.httpBody.flatMap { String(data: $0, encoding: .utf8) }
-            guard URLComponents(string: url)?.queryItems?.contains(URLQueryItem(name: "client_id", value: expected.clientID)) == true,
+            guard URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(URLQueryItem(name: "client_id", value: expected.clientID)) == true,
                   body.queryItems?.contains(URLQueryItem(name: "client_id", value: expected.clientID)) == true,
                   body.queryItems?.contains(URLQueryItem(name: "client_secret", value: expected.clientSecret)) == true else {
                 throw failure

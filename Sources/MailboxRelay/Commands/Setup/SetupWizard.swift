@@ -16,7 +16,7 @@ enum SetupWizard {
         print()
         if DesktopOAuthClient.configured != nil {
             print("This build includes one Desktop client for both mailboxes.")
-            print("After installation, run \(RelayBuild.command) enroll-login.")
+            try await OAuthEnrollment.runAtLogin(paths: nil, callbackPort: 0)
             return
         }
         print("Open the links and check the Google account and project before editing.")

@@ -1,0 +1,185 @@
+// EnrollmentCLITests.swift
+
+#if DEBUG && !MBRELAY_CONFIGURED
+import CryptoKit
+import Foundation
+import Testing
+
+extension CLIIntegrationTests {
+    struct EnrollmentCLITests {
+        @Test
+        func failedPairSaveLeavesSetupUnapprovedAndCanBeRetried() throws {
+            let fail = TestSignal()
+            let google = try FakeGmail { request in
+                if request.path == "/enroll-login-pair", !fail.isSet {
+                    fail.signal()
+                    return GmailResponse(500, ["error": "private-secondary"])
+                }
+                return consent(request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(google.baseURL))
+            let result = try relay.run("setup")
+            #expect(result.status != 0)
+            #expect(result.stderr.contains("could not save both grants"))
+            #expect(result.stderr.contains("paused"))
+            assertRedacted(result)
+            try #expect(relay.success("status").contains("Activation: inactive"))
+            try #expect(relay.success("setup").contains("paused"))
+        }
+
+        @Test(arguments: ["swapped", "duplicate", "unexpected", "broader", "wrong"])
+        func rejectsIncorrectMailboxOrScopeBeforeSaving(_ problem: String) throws {
+            let google = try FakeGmail { request in
+                let response = consent(request)
+                var body = response.body
+                if request.path == "/gmail/v1/users/me/profile" {
+                    if problem == "swapped" {
+                        body["emailAddress"] = request.token == primaryToken ? secondaryEmail : primaryEmail
+                    } else if problem == "duplicate" {
+                        body["emailAddress"] = primaryEmail
+                    } else if problem == "unexpected" {
+                        body["emailAddress"] = "other@example.test"
+                    }
+                } else if request.path == "/token", form(request)["code"] == ["secret-secondary"] {
+                    if problem == "broader" {
+                        body["scope"] = scopePrefix + "gmail.modify " + scopePrefix + "gmail.send"
+                    } else if problem == "wrong" {
+                        body["scope"] = scopePrefix + "gmail.metadata"
+                    }
+                }
+                return GmailResponse(response.status, body)
+            }
+            let result = try RelayCLI(RelayConfiguration(google.baseURL)).run("setup")
+            #expect(result.status != 0)
+            #expect(result.stderr.contains("mailbox"))
+            #expect(result.stderr.contains("No grants were saved"))
+            #expect(!google.requests.contains { $0.path == "/enroll-login-pair" })
+            assertRedacted(result)
+        }
+
+        @Test(arguments: ["error=access_denied", "code=secret-secondary&code", "code=secret-secondary&error=denied"])
+        func rejectedSecondaryCallbackDiscardsBothGrants(_ callback: String) throws {
+            let google = try FakeGmail { request in
+                guard request.path == "/o/oauth2/v2/auth", request.query["login_hint"] == [secondaryEmail],
+                      let redirect = request.query["redirect_uri"]?.first,
+                      let state = request.query["state"]?.first else { return consent(request) }
+                let stale = URL(string: "\(redirect)?state=wrong&code=stale")!
+                let current = URL(string: "\(redirect)?state=\(state)&\(callback)")!
+                URLSession.shared.dataTask(with: stale) { _, response, _ in
+                    #expect((response as? HTTPURLResponse)?.statusCode == 404)
+                    URLSession.shared.dataTask(with: current) { _, _, _ in }.resume()
+                }.resume()
+                return GmailResponse(200)
+            }
+            let result = try RelayCLI(RelayConfiguration(google.baseURL)).run("setup")
+            #expect(result.status != 0)
+            #expect(result.stderr.contains("Secondary mailbox"))
+            #expect(google.requests.filter { $0.path == "/token" }.count == 1)
+            #expect(!google.requests.contains { $0.path == "/enroll-login-pair" })
+            assertRedacted(result)
+        }
+
+        @Test
+        func duplicateRefreshTokenCannotReachStorage() throws {
+            let google = try FakeGmail { request in
+                let response = consent(request)
+                guard request.path == "/token" else { return response }
+                var token = response.body
+                token["refresh_token"] = "shared-refresh"
+                return GmailResponse(200, token)
+            }
+            let result = try RelayCLI(RelayConfiguration(google.baseURL)).run("setup")
+            #expect(result.status != 0)
+            #expect(result.stderr.contains("separate refresh tokens"))
+            #expect(!google.requests.contains { $0.path == "/enroll-login-pair" })
+        }
+
+        @Test
+        func setupObtainsTwoIndependentOfflineConsentsAndLeavesWritesPaused() throws {
+            let google = try FakeGmail(consent)
+            let relay = try RelayCLI(RelayConfiguration(google.baseURL))
+            let result = try relay.run("setup")
+            let output = try result.successful()
+            assertRedacted(result)
+            #expect(output.contains("Primary mailbox"))
+            #expect(output.contains("Secondary mailbox"))
+            #expect(output.contains("paused"))
+            let requests = google.requests
+            let consents = requests.filter { $0.path == "/o/oauth2/v2/auth" }.map(\.query)
+            let exchanges = requests.filter { $0.path == "/token" }
+            try #require(consents.count == 2 && exchanges.count == 2)
+            #expect(consents[0]["state"] != consents[1]["state"])
+            #expect(consents[0]["code_challenge"] != consents[1]["code_challenge"])
+            for (index, email) in [primaryEmail, secondaryEmail].enumerated() {
+                let query = consents[index]
+                let scope = index == 0 ? "gmail.metadata" : "gmail.modify"
+                #expect(query["scope"] == [scopePrefix + scope])
+                #expect(query["login_hint"] == [email])
+                #expect(query["client_id"] == ["fixture-client"])
+                #expect(query["access_type"] == ["offline"])
+                #expect(query["prompt"] == ["consent"])
+                #expect(query["code_challenge_method"] == ["S256"])
+                let fields = form(exchanges[index])
+                #expect(fields["client_id"] == query["client_id"])
+                #expect(fields["redirect_uri"] == query["redirect_uri"])
+                #expect(fields["grant_type"] == ["authorization_code"])
+                let verifier = try #require(fields["code_verifier"]?.first)
+                let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64EncodedString()
+                    .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+                    .replacingOccurrences(of: "=", with: "")
+                #expect(query["code_challenge"] == [challenge])
+            }
+            #expect(requests.map(\.path) == [
+                "/o/oauth2/v2/auth", "/token", "/gmail/v1/users/me/profile",
+                "/o/oauth2/v2/auth", "/token", "/gmail/v1/users/me/profile", "/enroll-login-pair"
+            ])
+            let pair = try JSONDecoder().decode([String: [String: String]].self, from: requests.last!.body)
+            #expect(pair["primary"]?["refreshToken"] == "private-primary")
+            #expect(pair["secondary"]?["refreshToken"] == "private-secondary")
+            try #expect(relay.success("sync").contains("Activation: inactive"))
+            #expect(!google.requests.contains { $0.path.hasSuffix("/modify") })
+        }
+    }
+}
+
+private func assertRedacted(_ result: CLIResult) {
+    for secret in ["secret-primary", "secret-secondary", "private-primary", "private-secondary",
+                   primaryToken, secondaryToken, "fixture-secret", "stale"] {
+        #expect(!(result.stdout + result.stderr).contains(secret))
+    }
+}
+
+private func form(_ request: GmailRequest) -> [String: [String]] {
+    GmailRequest("POST", "/?" + String(decoding: request.body, as: UTF8.self)).query
+}
+
+private func consent(_ request: GmailRequest) -> GmailResponse {
+    switch request.path {
+        case "/o/oauth2/v2/auth":
+            let query = request.query
+            let role = query["login_hint"] == [primaryEmail] ? "primary" : "secondary"
+            guard let redirect = query["redirect_uri"]?.first, redirect.hasPrefix("http://127.0.0.1:"),
+                  let state = query["state"]?.first,
+                  let url = URL(string: "\(redirect)?state=\(state)&code=secret-\(role)") else { return GmailResponse(400) }
+            URLSession.shared.dataTask(with: url) { _, _, _ in }.resume()
+            return GmailResponse(200)
+
+        case "/token":
+            let primary = form(request)["code"] == ["secret-primary"]
+            return GmailResponse(200, [
+                "access_token": primary ? primaryToken : secondaryToken, "token_type": "Bearer",
+                "refresh_token": primary ? "private-primary" : "private-secondary",
+                "scope": scopePrefix + (primary ? "gmail.metadata" : "gmail.modify")
+            ])
+
+        case "/gmail/v1/users/me/profile":
+            return GmailResponse(200, [
+                "emailAddress": request.token == primaryToken ? primaryEmail : secondaryEmail, "historyId": "42"
+            ])
+
+        case "/enroll-login-pair": return GmailResponse(204)
+
+        default: return GmailResponse(404)
+    }
+}
+#endif

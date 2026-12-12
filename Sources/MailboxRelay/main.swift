@@ -102,6 +102,12 @@ do {
     }
     let path = arguments[option + 1]
     arguments.removeSubrange(option...(option + 1))
+    #if DEBUG && !MBRELAY_CONFIGURED
+    if arguments == ["setup"] {
+        try await OAuthEnrollment.runFixture(configuration: RelayConfiguration.load(from: path))
+        exit(0)
+    }
+    #endif
     let command = try CLICommand.parse(arguments)
 
     let configuration = try RelayConfiguration.load(from: path)
