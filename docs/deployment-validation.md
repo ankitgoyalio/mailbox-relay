@@ -101,8 +101,14 @@ The CLI and service send no analytics, installation events, crash reports or
 diagnostics to the publisher. Scheduled runs write private files (0600) in
 `Logs-development` or `Logs-production` (0700) inside the selected relay
 directory. Each configured command, including scheduled sync, removes daily
-logs older than today and the preceding 29 UTC dates. If the Mac is off,
-cleanup resumes on the next run.
+logs older than today and the preceding 29 UTC dates. Cleanup resumes on the
+next configured run after a pause.
+
+Earlier Homebrew services wrote `validation.jsonl` and `validation.err` beside
+`relay.json`. When the configuration names the matching environment, the relay
+applies the same cutoff to each file’s last modification date in UTC, even
+before the daily log directory exists. It removes each expired file as a
+whole and skips symbolic links, hard-linked files and files owned by others.
 
 The JSON lines contain sync times, counts and health flags or authentication
 evidence with scopes, local identifiers and fingerprints. Errors record the

@@ -48,6 +48,7 @@ struct RelayConfiguration {
     var secondaryMailbox = secondaryEmail
     var fixture: JSONObject?
     var statePath: String?
+    var environment: String?
 
     init(_ baseURL: String) {
         fixture = [
@@ -61,6 +62,7 @@ struct RelayConfiguration {
         var config: JSONObject = ["primaryEmail": primaryEmail, "secondaryEmail": secondaryMailbox]
         config["fixture"] = fixture
         config["statePath"] = statePath
+        config["environment"] = environment
         try writeJSON(config, to: url)
     }
 }
