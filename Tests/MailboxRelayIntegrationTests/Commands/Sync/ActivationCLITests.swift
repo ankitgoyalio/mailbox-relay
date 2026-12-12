@@ -302,6 +302,19 @@ extension CLIIntegrationTests {
             )
         }
 
+        @Test
+        func linkedStateCannotRedirectStatusOrSyncToAnotherStore() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            let original = try RelayCLI(RelayConfiguration(server.baseURL))
+            let other = try RelayCLI(RelayConfiguration(server.baseURL))
+            let before = try original.success("poll")
+            try FileManager.default.createSymbolicLink(at: other.state, withDestinationURL: original.state)
+            try #expect(other.run("status").status != 0)
+            try #expect(other.run("sync").status != 0)
+            try #expect(original.success("status") == before)
+        }
+
         @Test(.enabled(if: ProcessInfo.processInfo.environment["MBRELAY_PRODUCTION_BIN"] != nil))
         func productionRejectsDevelopmentApprovalAndState() throws {
             let binary = try #require(ProcessInfo.processInfo.environment["MBRELAY_PRODUCTION_BIN"])
@@ -319,6 +332,7 @@ extension CLIIntegrationTests {
             #expect(before.contains("Environment: development"))
             try #expect(runProduction(production, activate).status != 0)
             try #expect(runProduction(development, ["status"]).status != 0)
+            try #expect(runProduction(production, ["poll"]).successful().contains("Checkpoint: 100"))
             let status = try runProduction(production, ["sync"]).successful()
             #expect(status.contains("Environment: production"))
             #expect(status.contains("Activation: inactive"))

@@ -146,7 +146,7 @@ final class RelayProcess {
             ? try String(contentsOf: url, encoding: .utf8) : ""
     }
 
-    private static func executable() throws -> URL {
+    static func executable() throws -> URL {
         if let override = ProcessInfo.processInfo.environment["MAILBOX_RELAY_BIN"] {
             return URL(fileURLWithPath: override).absoluteURL
         }

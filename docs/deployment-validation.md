@@ -5,6 +5,25 @@ signed-in account’s LaunchAgent. After a restart, sign in to resume sync.
 The account owns the relay state and keeps the two refresh tokens in separate
 login Keychain items. See [ADR 0004](adr/0004-run-mailbox-relay-at-login-with-homebrew.md).
 
+## Choose an environment
+
+Source builds default to development, including release builds. The build flag
+`MBRELAY_PRODUCTION` selects production at compile time. Use separate OAuth
+projects and grants. Run `mbrelay-dev --environment` or `mbrelay --environment`
+to check the installed build before enrollment or approval.
+
+| Resource | Development | Production |
+| --- | --- | --- |
+| Homebrew formula and command | `mbrelay-dev` | `mbrelay` |
+| LaunchAgent | `sh.brew.mbrelay-dev` | `sh.brew.mbrelay` |
+| Application Support directory | `MailboxRelay-dev` | `MailboxRelay` |
+| Login Keychain service | `io.ankitgoyal.mailbox-relay.oauth.login-dev` | `io.ankitgoyal.mailbox-relay.oauth.login` |
+| Relay signing identifier | `io.ankitgoyal.mbrelay-dev` | `io.ankitgoyal.mbrelay` |
+
+Each directory holds its own configuration, SQLite database, lock, logs and
+approval. An untagged live configuration needs a fresh installation. Never
+point one build at the other installation or copy its approval.
+
 ## Prepare the Mac
 
 Run `swift run mbrelay setup` from the checkout. Enter the two mailbox
@@ -19,15 +38,18 @@ Personal project if your existing project is already Internal or External
 and you want to move to Personal mode. [Google Auth Platform Personal mode](https://support.google.com/cloud/answer/15544987)
 
 Keep both downloads private and outside the repository. Build both executables
-from the checkout.
+from the checkout. These examples select development.
 
 ```fish
 swift build -c release --product mbrelay
 swiftc -O -I Sources/CLoginKeychain -o .build/release/mbrelay-keychain Deployment/KeychainTool.swift Sources/MailboxRelay/Shared/Deployment/LoginKeychain.swift
 ```
 
-Sign both executables in `.build/release` with a stable signing identity and
-distinct signing identifiers.
+For production, add `-Xswiftc -DMBRELAY_PRODUCTION` to `swift build` and
+`-DMBRELAY_PRODUCTION` to `swiftc`. Keep the two sets of binaries separate.
+Sign both executables with the same stable certificate. Use the relay identifier
+in the table and append `.keychain` for its helper. Verify the pair with
+`.build/release/mbrelay --verify-installation` before installation.
 Place the signed `mbrelay` and `mbrelay-keychain` executables in
 one directory. Make a private copy of [the example configuration](../Deployment/relay.example.json)
 and set both mailbox addresses, or reuse a configuration for that pair.
@@ -37,12 +59,14 @@ It copies the mailbox addresses, sets `runAtLogin` to true, installs a local
 Homebrew formula and starts the LaunchAgent.
 
 ```fish
-/bin/bash Deployment/install-login-service.sh /path/to/signed/binaries /path/to/relay.json
-set relay_dir "$HOME/Library/Application Support/MailboxRelay"
+set relay mbrelay-dev
+set relay_dir "$HOME/Library/Application Support/MailboxRelay-dev"
+/bin/bash Deployment/install-login-service.sh development /path/to/signed/binaries /path/to/relay.json
 set config "$relay_dir/relay.json"
-brew services info mbrelay
+brew services info "$relay"
 ```
 
+For production, select `production`, `mbrelay` and `MailboxRelay` together.
 Use the same Fish session for the commands below. Keep the directory private
 (mode 0700) and its configuration, plans and approvals private (mode 0600).
 Keep the SQLite database and lock file in place during upgrades.
@@ -50,8 +74,8 @@ Keep the SQLite database and lock file in place during upgrades.
 ## Enroll separate OAuth grants
 
 ```fish
-mbrelay enroll-login /path/to/primary.json /path/to/secondary.json
-mbrelay --config "$config" verify-auth
+$relay enroll-login /path/to/primary.json /path/to/secondary.json
+$relay --config "$config" verify-auth
 ```
 
 Authorize each mailbox with its own Desktop client. The Primary grant requires
@@ -73,7 +97,8 @@ tail -n 5 "$relay_dir/validation.err"
 id -u
 ```
 
-Look for schema version 2, environment `live`, `profilesVerified` true,
+Look for schema version 2, environment `live`, the selected
+`deployment.environment`, `profilesVerified` true,
 `consoleAtLoginWindow` false, both expected scopes, and your UID in
 `serviceUID` and `deployment.loginUID`. Keep the complete record privately.
 A sync event showing a pause is separate from this authentication record.
@@ -102,7 +127,7 @@ Start with the existing forwarded Primary example unread. Capture the
 checkpoint using the installed relay as the signed-in user.
 
 ```fish
-mbrelay --config "$config" validation-checkpoint
+$relay --config "$config" validation-checkpoint
 ```
 
 Put the returned string in `startHistoryId`. In Gmail, mark that one Primary
@@ -112,7 +137,7 @@ recorded them. Store the input plan temporarily with mode 0600 in
 the private relay directory.
 
 ```fish
-mbrelay --config "$config" validate-mailboxes "$relay_dir/validation-plan.json"
+$relay --config "$config" validate-mailboxes "$relay_dir/validation-plan.json"
 ```
 
 Require `environment: live` and `passed: true`. Each delivery path must show
@@ -154,8 +179,8 @@ During the same boot session, run the following as the desktop account.
 
 ```fish
 chmod 600 "$relay_dir/sync-approval.json"
-mbrelay --config "$config" activate --approve
-mbrelay --config "$config" status
+$relay --config "$config" activate --approve
+$relay --config "$config" status
 ```
 
 First activation establishes a fresh Primary checkpoint, rebuilds the identity
@@ -186,3 +211,26 @@ history from that checkpoint before applying updates. Newer changes supersede
 older intent. An expired checkpoint triggers the normal History gap pause.
 Restoring the exact previously approved file on an unchanged deployment
 resumes its existing authorization.
+
+
+## Check isolation and clean up a test installation
+
+Run both CLI builds against temporary stores and loopback Gmail fixtures.
+
+```fish
+swift build --scratch-path .build/production -Xswiftc -DMBRELAY_PRODUCTION
+env MBRELAY_PRODUCTION_BIN="$PWD/.build/production/debug/mbrelay" swift test
+```
+
+On an isolated Mac, install both signed pairs. Record each service label,
+status, Keychain service and evidence. Stop, start and restart one formula
+with `brew services` while confirming the other job remains loaded, its logs
+continue and its grants and approval remain valid. Repeat in reverse and
+after desktop login. Verify each job refreshes only its own grants.
+
+To remove the development service, run `brew services stop mbrelay-dev` and
+`brew uninstall mbrelay-dev`. For a complete local test reset, remove only
+the two development items (accounts `primary` and `secondary` under the exact
+development service above) in Keychain Access and the `MailboxRelay-dev`
+directory under your Library’s Application Support folder. Check the production
+job and status again. Removing local items does not revoke Google grants.

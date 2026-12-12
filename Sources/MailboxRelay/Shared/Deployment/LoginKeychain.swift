@@ -14,6 +14,37 @@ enum RelayBuild {
     static let environment = "development"
     static let suffix = "-dev"
     #endif
+
+    static let relayName = "mbrelay"
+    static let command = relayName + suffix
+    static let helperName = "mbrelay-keychain"
+
+    // The Keychain ACL trusts the relay only. Check both siblings before sending
+    // grants or accepting an executable to trust, including after an upgrade.
+    static func verifiedRelay() -> URL? {
+        guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return nil }
+        let directory = executable.deletingLastPathComponent()
+        let relay = directory.appendingPathComponent(relayName)
+        let helper = directory.appendingPathComponent(helperName)
+        let identifier = "io.ankitgoyal.mbrelay" + suffix
+        guard let signer = signingCertificate(relay, identifier: identifier),
+              signingCertificate(helper, identifier: identifier + ".keychain") == signer else { return nil }
+        return relay
+    }
+
+    private static func signingCertificate(_ url: URL, identifier: String) -> Data? {
+        var code: SecStaticCode?
+        var info: CFDictionary?
+        guard url.resolvingSymlinksInPath().path == url.path,
+              SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+              SecStaticCodeCheckValidity(code, [], nil) == errSecSuccess,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let fields = info as? [String: Any],
+              fields[kSecCodeInfoIdentifier as String] as? String == identifier,
+              let chain = fields[kSecCodeInfoCertificates as String] as? [SecCertificate],
+              let leaf = chain.first else { return nil }
+        return SecCertificateCopyData(leaf) as Data
+    }
 }
 
 enum LoginKeychain {

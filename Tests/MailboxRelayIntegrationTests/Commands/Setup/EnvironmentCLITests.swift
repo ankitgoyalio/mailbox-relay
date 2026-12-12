@@ -1,8 +1,21 @@
+// EnvironmentCLITests.swift
+
 import Foundation
 import Testing
 
 extension CLIIntegrationTests {
     struct EnvironmentCLITests {
+        @Test
+        func installationRejectsAnUnpairedRelay() throws {
+            let scratch = try ScratchDirectory()
+            let source = try RelayProcess.executable()
+            let copy = scratch.file(source.lastPathComponent)
+            try FileManager.default.copyItem(at: source, to: copy)
+            let result = try RelayProcess(["--verify-installation"], executable: copy).wait()
+            #expect(result.status != 0)
+            #expect(result.stderr.contains("signed relay and Keychain helper"))
+        }
+
         @Test
         func liveStatusRequiresTheInstalledEnvironment() throws {
             var configuration = RelayConfiguration("http://127.0.0.1:1")

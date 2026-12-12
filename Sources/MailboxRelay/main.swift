@@ -4,12 +4,12 @@ import Foundation
 
 let usage = """
     Environment: \(RelayBuild.environment)
-    Usage: mbrelay setup
-           mbrelay enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON [--callback-port PORT]
-           mbrelay --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
-           mbrelay --config PATH validate-mailboxes PLAN
-           mbrelay --config PATH activate --approve [--fixture-evidence REPORT]
-           mbrelay --config PATH recover --approve
+    Usage: \(RelayBuild.command) setup
+           \(RelayBuild.command) enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON [--callback-port PORT]
+           \(RelayBuild.command) --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
+           \(RelayBuild.command) --config PATH validate-mailboxes PLAN
+           \(RelayBuild.command) --config PATH activate --approve [--fixture-evidence REPORT]
+           \(RelayBuild.command) --config PATH recover --approve
     """
 
 private enum CLICommand: String {
@@ -55,6 +55,11 @@ do {
     var arguments = Array(CommandLine.arguments.dropFirst())
     if arguments == ["--help"] || arguments == ["-h"] {
         print(usage)
+        exit(0)
+    }
+    if arguments == ["--verify-installation"] {
+        try LoginDeployment.verifyInstallation()
+        print(RelayBuild.environment)
         exit(0)
     }
     if arguments == ["--environment"] {

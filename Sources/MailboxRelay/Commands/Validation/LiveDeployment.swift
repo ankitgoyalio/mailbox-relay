@@ -78,6 +78,13 @@ enum LoginDeployment {
         }
     }
 
+    static func verifyInstallation() throws {
+        guard let relay = RelayBuild.verifiedRelay(),
+              Bundle.main.executableURL?.resolvingSymlinksInPath().path == relay.path else {
+            throw RelayFailure("Expected a matching signed relay and Keychain helper for this environment.")
+        }
+    }
+
     static func requireDesktopUser() throws {
         var limits = rlimit(rlim_cur: 0, rlim_max: 0)
         guard getuid() != 0, getuid() == geteuid(),
@@ -91,6 +98,7 @@ enum LoginDeployment {
     static func capture(configuration: RelayConfiguration, configPath: String) throws -> DeploymentStamp {
         try requireConfiguration(configuration, path: configPath)
         try requireDesktopUser()
+        try verifyInstallation()
         guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath().path,
               let data = try? readPrivateFile(configPath),
               sha256(data) == configuration.sourceFingerprint,

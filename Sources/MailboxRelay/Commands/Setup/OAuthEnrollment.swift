@@ -73,7 +73,7 @@ enum OAuthEnrollment {
             secondary, role: .secondary, email: configuration.secondaryEmail, session: session, callbackPort: callbackPort
         )
         let grants = ["primary": primaryGrant, "secondary": secondaryGrant]
-        let helper = relay.deletingLastPathComponent().appendingPathComponent("mbrelay-keychain")
+        let helper = relay.deletingLastPathComponent().appendingPathComponent(RelayBuild.helperName)
         try saveGrants(JSONEncoder().encode(grants), helper: helper, relay: relay)
         _ = try await GmailAccess.verify(configuration: configuration)
         print("Both login Keychain grants verified.")
@@ -82,7 +82,7 @@ enum OAuthEnrollment {
     private static func saveGrants(_ data: Data, helper: URL, relay: URL) throws {
         let process = Process()
         process.executableURL = helper
-        process.arguments = ["enroll-login-pair", relay.path]
+        process.arguments = ["enroll-login-pair", relay.path, RelayBuild.environment]
         let pipe = Pipe()
         let writer = pipe.fileHandleForWriting
         guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {

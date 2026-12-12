@@ -139,6 +139,7 @@ struct RelayState {
         let file = try stateURL(configuration: configuration, configPath: configPath)
         let empty = RelayStatus(progress: .empty, pending: [])
         guard FileManager.default.fileExists(atPath: file.path) else { return empty }
+        close(try openPrivateFile(file.path, readOnly: true))
         let state = try Self(database: SQLiteDatabase(path: file.path, readOnly: true))
         return try state.database.transaction {
             guard try state.schemaVersion() != "0" else { return empty }
@@ -402,15 +403,16 @@ struct RelayState {
         // Resolve the parent even when the database has not been created yet.
         let standardized = file.standardizedFileURL
         let resolved = standardized.deletingLastPathComponent().resolvingSymlinksInPath()
-            .appendingPathComponent(standardized.lastPathComponent).resolvingSymlinksInPath()
+            .appendingPathComponent(standardized.lastPathComponent)
         guard !LoginDeployment.isInstalledPath(resolved) else {
             throw RelayFailure("Fixture state must be outside installed relay directories.")
         }
         return resolved
     }
 
-    private static func openPrivateFile(_ path: String) throws -> Int32 {
-        let descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, S_IRUSR | S_IWUSR)
+    private static func openPrivateFile(_ path: String, readOnly: Bool = false) throws -> Int32 {
+        let access = readOnly ? O_RDONLY : O_RDWR | O_CREAT
+        let descriptor = open(path, access | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, S_IRUSR | S_IWUSR)
         guard descriptor >= 0 else {
             throw RelayFailure("Could not open relay state files. Check the state path and permissions.")
         }
