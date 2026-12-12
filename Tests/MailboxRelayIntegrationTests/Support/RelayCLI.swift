@@ -125,7 +125,7 @@ final class RelayProcess {
     func wait(seconds: Double = 10) throws -> CLIResult {
         guard hasExited(within: seconds) else {
             stop()
-            throw IntegrationError("mailbox-relay timed out: \(process.arguments ?? [])")
+            throw IntegrationError("mbrelay timed out: \(process.arguments ?? [])")
         }
         let status =
             process.terminationReason == .uncaughtSignal
@@ -153,11 +153,11 @@ final class RelayProcess {
         let bundle = Bundle(for: IntegrationTestBundle.self)
         var directory = bundle.bundleURL.deletingLastPathComponent()
         while directory.path != "/" {
-            let binary = directory.appendingPathComponent("mailbox-relay")
+            let binary = directory.appendingPathComponent("mbrelay")
             if FileManager.default.isExecutableFile(atPath: binary.path) { return binary }
             directory.deleteLastPathComponent()
         }
-        throw IntegrationError("Couldn't locate the mailbox-relay executable alongside the Swift test runner.")
+        throw IntegrationError("Couldn't locate the mbrelay executable alongside the Swift test runner.")
     }
 }
 

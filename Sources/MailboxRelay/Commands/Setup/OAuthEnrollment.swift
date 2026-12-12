@@ -73,7 +73,7 @@ enum OAuthEnrollment {
             secondary, role: .secondary, email: configuration.secondaryEmail, session: session, callbackPort: callbackPort
         )
         let grants = ["primary": primaryGrant, "secondary": secondaryGrant]
-        let helper = relay.deletingLastPathComponent().appendingPathComponent("mailbox-relay-keychain")
+        let helper = relay.deletingLastPathComponent().appendingPathComponent("mbrelay-keychain")
         try saveGrants(JSONEncoder().encode(grants), helper: helper, relay: relay)
         _ = try await GmailAccess.verify(configuration: configuration)
         print("Both login Keychain grants verified.")

@@ -13,7 +13,7 @@ extension CLIIntegrationTests {
             let setup = try RelayProcess(["setup"], directory: scratch.url).wait()
 
             #expect(help.status == 0, "\(help.stderr)")
-            #expect(help.stdout.contains("mailbox-relay setup"))
+            #expect(help.stdout.contains("mbrelay setup"))
             #expect(setup.stdout.contains("Primary mailbox"))
         }
 
@@ -59,7 +59,7 @@ extension CLIIntegrationTests {
             #expect(output.contains("Homebrew"))
             #expect(!output.contains("legacy"))
             #expect(!output.contains("system installation"))
-            #expect(output.contains("mailbox-relay enroll-login"))
+            #expect(output.contains("mbrelay enroll-login"))
             #expect(!output.contains("administrator password"))
             #expect(output.contains("Google Cloud setup complete"))
             #expect(!output.contains("mailbox project ID:"))
