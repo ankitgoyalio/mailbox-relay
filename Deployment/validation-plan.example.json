@@ -1,0 +1,17 @@
+{
+  "startHistoryId": "100",
+  "samples": {
+    "forwarded": {
+      "primaryMessageID": "<forwarded@example.test>",
+      "secondaryMessageID": "<forwarded@example.test>"
+    },
+    "directWithoutFilter": {
+      "primaryMessageID": "<direct@example.test>",
+      "secondaryMessageID": "<direct@example.test>"
+    },
+    "directWithFilter": {
+      "primaryMessageID": "<direct-filtered@example.test>",
+      "secondaryMessageID": "<direct-filtered@example.test>"
+    }
+  }
+}

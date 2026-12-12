@@ -1,0 +1,25 @@
+name: SwiftFormat
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  swiftformat:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check Swift formatting
+        env:
+          SWIFTFORMAT_VERSION: 0.64.8
+          SWIFTFORMAT_SHA256: 0e72c4bbd35c795723fcb1d9baf672eecac1a9569fed1bd8afc2f79f0c0ce67b
+        run: |
+          tool_dir="$(mktemp -d "${RUNNER_TEMP}/swiftformat.XXXXXX")"
+          curl --fail --silent --show-error --location --retry 3 --max-time 60 \
+            "https://github.com/nicklockwood/SwiftFormat/releases/download/${SWIFTFORMAT_VERSION}/swiftformat.zip" \
+            --output "$tool_dir/swiftformat.zip"
+          printf '%s  %s\n' "$SWIFTFORMAT_SHA256" "$tool_dir/swiftformat.zip" | shasum -a 256 --check
+          unzip -q "$tool_dir/swiftformat.zip" -d "$tool_dir"
+          "$tool_dir/swiftformat" --lint Package.swift Sources Tests Deployment --config .swiftformat --reporter github-actions-log
