@@ -1,0 +1,41 @@
+<h1>Privacy policy</h1>
+<p class="lead">The planned public release runs on your Mac. It connects directly
+to Google. The publisher receives no Gmail data or credentials from the relay.</p>
+
+<h2>What Google access allows</h2>
+<p>Mailbox Relay checks account addresses to verify the pair. It uses Gmail IDs,
+Message-ID headers, labels and history to match messages and follow read status.
+It never requests message bodies or attachments, sends email or deletes messages.</p>
+<h3>Primary mailbox</h3>
+<code>https://www.googleapis.com/auth/gmail.metadata</code>
+<p>This grants read access to headers and labels without message bodies.
+The relay follows changes to the UNREAD label on individual messages.
+A list of label names alone cannot show those changes.</p>
+<h3>Secondary mailbox</h3>
+<code>https://www.googleapis.com/auth/gmail.modify</code>
+<p>This broader permission allows reading, composing, sending and modifying mail.
+The relay uses it to find a unique match and add or remove UNREAD.
+Read-only access cannot update a label on a message.
+See <a href="https://developers.google.com/workspace/gmail/api/auth/scopes">Google’s Gmail permissions</a>.</p>
+
+<h2>What stays on your Mac</h2>
+<p>Each refresh token lives in a separate login Keychain item until you disconnect
+or uninstall. Operational logs rotate after 30 days. The local database keeps the
+message index, history checkpoint and pending updates. Configuration, sync state
+and approval evidence survive log rotation and disconnection so you can resume
+with the same accounts. Uninstall removes these files and remaining logs.</p>
+<p>The relay uses Google data only for read-status sync. It does not sell or share
+it with third parties or use it for advertising or training models.
+Mailbox Relay’s use and transfer of information received from Google APIs follows
+the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
+including its Limited Use requirements.</p>
+
+<h2>Site visits and support</h2>
+<p>This site uses no cookies, analytics or scripts. It handles no sign-ins,
+OAuth callbacks, credentials or mailbox data.
+<a href="https://docs.github.com/en/pages/getting-started-with-github-pages/what-is-github-pages">GitHub Pages</a>
+logs visitor IP addresses for security.</p>
+<p>The app sends no telemetry, installation events, crash reports or diagnostics
+to the publisher. If you email support, the publisher receives your address and
+what you choose to share. Leave out tokens, mail content and message identifiers.
+Contact support with privacy or deletion requests.</p>

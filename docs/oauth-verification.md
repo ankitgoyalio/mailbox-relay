@@ -10,7 +10,7 @@ Use the [Google Cloud project runbook](oauth-projects.md) for both environments 
 - [ ] Enable the Gmail API in the production project. Configure an External audience and one Desktop client. Keep development credentials out of the release.
 - [ ] Verify ownership of `ankitgoyal.io` in Search Console using a project owner or editor account. Add the domain to authorized domains.
 - [ ] Use the same Mailbox Relay logo on the website, OAuth consent screen, GitHub repository and macOS notifications.
-- [ ] Publish a public Mailbox Relay homepage at `https://mbrelay.ankitgoyal.io`. Explain the CLI name, sync direction, data use and how to disconnect. Link the privacy policy and terms. Document storage, sharing, retention, deletion and support.
+- [ ] Follow the [website rollout](../website/README.md) to publish a public Mailbox Relay homepage at `https://mbrelay.ankitgoyal.io`. Explain the CLI name, sync direction, data use and how to disconnect. Link the privacy policy and terms. Document storage, sharing, retention, deletion and support.
 - [ ] Confirm that `support@ankitgoyal.io` is selectable for user support. Monitor the project contact inbox throughout review.
 - [ ] Set the production audience to In production. Verify and publish branding before requesting data access review.
 

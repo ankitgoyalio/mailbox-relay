@@ -1,0 +1,35 @@
+<h1>Setup and removal</h1>
+<p class="lead">These steps describe the planned public release of <code>mbrelay</code>.
+The official package is not yet available.</p>
+<h2>Connect two accounts</h2>
+<ol>
+  <li>Choose the Primary mailbox where you read mail and a distinct Secondary
+  mailbox that already receives copies. The relay does not set up forwarding.</li>
+  <li>After installation, run <code>mbrelay setup</code>. In your browser, check
+  the Mailbox Relay name and account address at each Google prompt. Grant
+  metadata access for Primary and modification access for Secondary.
+  Google returns authorization to your Mac directly.</li>
+  <li>Validate live message pairs and review the results. Approve writes only
+  when the accounts and matches are correct. Sync runs while you are signed
+  in to the desktop and your Mac is awake and online.</li>
+</ol>
+<p>Run <code>mbrelay status</code> to identify an expired grant. Use
+<code>mbrelay reconnect primary</code> or <code>mbrelay reconnect secondary</code>
+to repair one account, or <code>mbrelay reconnect</code> for both. Review and
+renew approval. If Gmail history has a gap, review the preview before accepting
+a fresh checkpoint.</p>
+<h2>Disconnect or uninstall</h2>
+<p>Both commands stop sync, request revocation for both grants and remove both
+Keychain credentials. Revocation can affect other Macs using the same account
+and Google project. Neither command changes messages or labels in Gmail.</p>
+<ul>
+  <li><code>mbrelay disconnect</code> keeps local settings, the database,
+  checkpoint and pending updates for the same pair.</li>
+  <li><code>mbrelay uninstall</code> asks for confirmation before removing the
+  background service, configuration, database, logs, validation files and Homebrew package.</li>
+</ul>
+<h2>Finish offline removal</h2>
+<p>You can uninstall offline. Local deletion cannot confirm that Google revoked access.
+Once online, sign in separately to each account with an unconfirmed revocation.
+Open <a href="https://myaccount.google.com/connections">Google Account Connections</a>,
+select Mailbox Relay and remove its access if still listed. Check both accounts if unsure.</p>

@@ -23,7 +23,7 @@ enum LiveDeployment {
     static let scopes = [MailboxRole.primary.rawValue: GmailScope.metadata.rawValue,
                          MailboxRole.secondary.rawValue: GmailScope.modify.rawValue]
 
-    static func verify(configuration: RelayConfiguration, configPath: String) async throws {
+    static func verify(configuration: RelayConfiguration, configPath: String, log: OperationalLog? = nil) async throws {
         guard let stamp = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath) else {
             throw RelayFailure("Deployment verification requires live Gmail configuration.")
         }
@@ -38,7 +38,7 @@ enum LiveDeployment {
             schemaVersion: 2, environment: "live", observedAt: Date(), deployment: stamp,
             processID: getpid(), serviceUID: getuid(), consoleAtLoginWindow: false,
             verifiedScopes: scopes, profilesVerified: true, credentialFingerprint: fingerprint
-        ))
+        ), log: log)
         #endif
     }
 
@@ -105,8 +105,8 @@ enum LoginDeployment {
               let job = try? readOwnedFile(jobPath, forbiddenMode: S_IWGRP | S_IWOTH),
               let plist = try? PropertyListSerialization.propertyList(from: job, options: [], format: nil),
               let jobInfo = plist as? [String: Any], jobInfo["Label"] as? String == label,
-              jobInfo["StandardOutPath"] as? String == directory + "/validation.jsonl",
-              jobInfo["StandardErrorPath"] as? String == directory + "/validation.err",
+              jobInfo["StandardOutPath"] == nil,
+              jobInfo["StandardErrorPath"] == nil,
               let arguments = jobInfo["ProgramArguments"] as? [String],
               let program = arguments.first, Array(arguments.dropFirst()) == ["--config", configPath, "sync"],
               URL(fileURLWithPath: program).resolvingSymlinksInPath().path == executable else {

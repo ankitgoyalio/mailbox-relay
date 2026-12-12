@@ -21,8 +21,6 @@ class __CLASS__ < Formula
     interval 60
     run_at_load true
     process_type :background
-    log_path directory/"validation.jsonl"
-    error_log_path directory/"validation.err"
   end
 
   test do

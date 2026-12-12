@@ -105,6 +105,8 @@ do {
     let command = try CLICommand.parse(arguments)
 
     let configuration = try RelayConfiguration.load(from: path)
+    let log = OperationalLog(configuration: configuration, configPath: path)
+    if configuration.fixture != nil || path == LoginDeployment.configPath { try log.rotate() }
     // These read-only commands do not otherwise need a deployment stamp.
     if [.verifyAuth, .preview, .validationCheckpoint, .recoveryReport].contains(command) {
         _ = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: path)
@@ -128,7 +130,16 @@ do {
             )
 
         case .sync:
-            try await ScheduledSync.run(configuration: configuration, configPath: path)
+            do {
+                try await ScheduledSync.run(configuration: configuration, configPath: path, log: log)
+            } catch {
+                if configuration.fixture != nil || path == LoginDeployment.configPath {
+                    // Never persist arbitrary error descriptions or server response bodies.
+                    let message = log.now.ISO8601Format() + " Scheduled sync failed. Check relay status.\n"
+                    try? log.append(Data(message.utf8), failure: true)
+                }
+                throw error
+            }
 
         case .status:
             try ScheduledSync.status(configuration: configuration, configPath: path).printReport()
