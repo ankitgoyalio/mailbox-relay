@@ -144,13 +144,13 @@ do {
         try await OAuthEnrollment.runFixture(configuration: RelayConfiguration.load(from: path), configPath: path)
         exit(0)
     }
-    #endif
     if arguments == ["disconnect"] {
         let configuration = try RelayConfiguration.load(from: path)
         guard configuration.fixture != nil else { throw RelayFailure(usage) }
         try await Disconnect.run(configuration: configuration, configPath: path)
         exit(0)
     }
+    #endif
     let command = try CLICommand.parse(arguments)
 
     let configuration = try RelayConfiguration.load(from: path)

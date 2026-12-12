@@ -305,7 +305,6 @@ extension CLIIntegrationTests {
             interrupted = false
             try relay.success("sync")
         }
-        #endif
 
         @Test
         func disconnectRevokesBothGrantsAndRetainsPendingWork() throws {
@@ -424,6 +423,7 @@ extension CLIIntegrationTests {
             #expect(server.requests.map(\.path) == ["/revoke"])
         }
 
+        #endif
         private var environment: String {
             #if MBRELAY_PRODUCTION
             "production"

@@ -37,7 +37,11 @@ extension CLIIntegrationTests {
                 "primaryEmail": primaryEmail, "secondaryEmail": secondaryEmail,
                 "fixture": ["baseURL": "http://127.0.0.1:1"]
             ], to: config)
-            for command in ["status", "sync", "disconnect"] {
+            var commands = ["status", "sync"]
+            #if DEBUG && !MBRELAY_CONFIGURED
+            commands.append("disconnect")
+            #endif
+            for command in commands {
                 let result = try RelayProcess(["--config", config.path, command]).wait()
                 #expect(result.status != 0)
                 #expect(result.stderr.contains("environment"))

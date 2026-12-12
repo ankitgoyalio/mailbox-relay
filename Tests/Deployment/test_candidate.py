@@ -84,25 +84,20 @@ class Candidate(unittest.TestCase):
         self.assertNotIn("dummy", result.stdout + result.stderr)
         self.assertFalse((self.root / "candidate.cms").exists())
 
-    def test_cli_smoke_rejects_runtime_desktop_file_prompt(self):
-        self.assert_smoke_rejects("echo 'Primary client JSON path:'")
-
-    def test_cli_smoke_rejects_manual_setup_on_eof(self):
-        self.assert_smoke_rejects("echo 'Primary mailbox email:'; exit 1")
-
-    def assert_smoke_rejects(self, setup):
-        relay = self.root / "mbrelay"
-        relay.write_text(f"""#!/bin/bash
-case "$1" in
-    --environment) echo development ;;
-    --help) echo 'Environment: development'; echo 'Usage: mbrelay-dev setup' ;;
-    setup) echo 'Environment: development'; {setup} ;;
-    --config) echo 'Checkpoint: none'; echo 'Pending updates: 0' ;;
-esac
-""")
-        relay.chmod(0o700)
+    def test_unconfigured_release_fails_smoke_and_rejects_simulated_disconnect(self):
+        build = ["swift", "build", "-c", "release", "--scratch-path", self.root / "build"]
+        subprocess.run([*build, "--product", "mbrelay"], cwd=DEPLOYMENT.parent, check=True, capture_output=True)
+        relay = Path(subprocess.check_output([*build, "--show-bin-path"], cwd=DEPLOYMENT.parent,
+                                             text=True).strip()) / "mbrelay"
+        self.assertIn("CLIENT_JSON", subprocess.check_output([relay, "--help"], text=True))
         result = subprocess.run(["bash", DEPLOYMENT / "smoke-cli.sh", "development", relay])
         self.assertNotEqual(result.returncode, 0)
+        config = self.root / "relay.json"
+        config.write_text(json.dumps({"primaryEmail": "a@example.test", "secondaryEmail": "b@example.test",
+                                      "fixture": {"baseURL": "http://127.0.0.1:1"}}))
+        result = subprocess.run([relay, "--config", config, "disconnect"], capture_output=True, text=True)
+        self.assertIn("Usage:", result.stderr)
+        self.assertFalse(list(self.root.glob("relay.json.*")))
 
     def test_signing_gate_rejects_ad_hoc_signatures_with_expected_identifiers(self):
         for name, suffix in [("mbrelay", ""), ("mbrelay-keychain", ".keychain")]:
