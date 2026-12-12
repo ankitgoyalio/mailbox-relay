@@ -20,7 +20,9 @@ See <a href="https://developers.google.com/workspace/gmail/api/auth/scopes">Goog
 
 <h2>What stays on your Mac</h2>
 <p>Each refresh token lives in a separate login Keychain item until you disconnect
-or uninstall. Operational logs rotate after 30 days. The local database keeps the
+or uninstall. The relay keeps operational logs for 30 days, counting today and
+the previous 29 days in UTC. It removes older logs on the next configured run.
+The local database keeps the
 message index, history checkpoint and pending updates. Configuration, sync state
 and approval evidence survive log rotation and disconnection so you can resume
 with the same accounts. Uninstall removes these files and remaining logs.</p>
