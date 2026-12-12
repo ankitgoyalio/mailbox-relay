@@ -21,13 +21,25 @@ struct DeploymentStamp: Codable, Equatable {
     let launchAgentSHA256: String
     let loginUID: UInt32
 
+    // Approval evidence keeps the boot session. Deployment identity survives a restart.
+    struct Identity: Encodable, Equatable {
+        let environment: String
+        let hostFingerprint: String
+        let executableSHA256: String
+        let configurationSHA256: String
+        let launchAgentSHA256: String
+        let loginUID: UInt32
+    }
+
+    var identity: Identity {
+        Identity(
+            environment: environment, hostFingerprint: hostFingerprint, executableSHA256: executableSHA256,
+            configurationSHA256: configurationSHA256, launchAgentSHA256: launchAgentSHA256, loginUID: loginUID
+        )
+    }
+
     func matchesDeployment(_ other: Self) -> Bool {
-        environment == other.environment
-            && hostFingerprint == other.hostFingerprint
-            && executableSHA256 == other.executableSHA256
-            && configurationSHA256 == other.configurationSHA256
-            && launchAgentSHA256 == other.launchAgentSHA256
-            && loginUID == other.loginUID
+        identity == other.identity
     }
 
     private enum Failure: Error {

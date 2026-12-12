@@ -142,6 +142,8 @@ final class RelayProcess {
         return try FileHandle(forWritingTo: url)
     }
 
+    func stderrSoFar() throws -> String { try readOutput("stderr") }
+
     private func readOutput(_ name: String) throws -> String {
         let url = scratch.file(name)
         return FileManager.default.fileExists(atPath: url.path)

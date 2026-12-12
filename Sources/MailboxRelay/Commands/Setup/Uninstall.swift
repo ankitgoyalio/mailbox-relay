@@ -21,7 +21,7 @@ enum Uninstall {
         let installation = try LoginDeployment.Homebrew(fixtureRoot: fixtureRoot)
         let directory = installation.directory
         let lockName = "relay.json.sqlite3.lock"
-        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC | O_EXLOCK)
         guard fd >= 0 || errno == ENOENT else { throw unsafe }
         defer { if fd >= 0 { close(fd) } }
         var lock: Int32 = -1

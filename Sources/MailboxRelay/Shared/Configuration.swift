@@ -62,11 +62,12 @@ struct FixtureConfiguration: Decodable, GmailGrantProvider {
     let secondary: GmailGrant?
     let now: Date?
     #if DEBUG && !MBRELAY_CONFIGURED
+    let inventoryDeployment: DeploymentStamp?
     let refresh: Bool
     #endif
 
     private enum CodingKeys: String, CodingKey {
-        case baseURL, primary, secondary, now, refresh
+        case baseURL, primary, secondary, now, refresh, inventoryDeployment
     }
 
     init(from decoder: any Decoder) throws {
@@ -84,6 +85,7 @@ struct FixtureConfiguration: Decodable, GmailGrantProvider {
         }
         self.baseURL = baseURL
         #if DEBUG && !MBRELAY_CONFIGURED
+        inventoryDeployment = try values.decodeIfPresent(DeploymentStamp.self, forKey: .inventoryDeployment)
         refresh = try values.decodeIfPresent(Bool.self, forKey: .refresh) ?? false
         #endif
         primary = try values.decodeIfPresent(GmailGrant.self, forKey: .primary)

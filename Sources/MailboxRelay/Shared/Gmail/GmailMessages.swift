@@ -160,7 +160,9 @@ extension GmailClient {
         ]
         if let pageToken { query.append(URLQueryItem(name: "pageToken", value: pageToken)) }
         let page: GmailMessagePage = try await get("messages", query: query)
-        guard page.messages != nil || (page.resultSizeEstimate == 0 && page.nextPageToken == nil && pageToken == nil) else {
+        let emptyMailbox = pageToken == nil && page.nextPageToken == nil
+            && (page.resultSizeEstimate == 0 || (page.messages != nil && page.resultSizeEstimate == nil))
+        guard page.messages?.isEmpty == false || emptyMailbox else {
             throw RelayFailure("Gmail returned an incomplete inventory page for the \(role.name).")
         }
         let messages = try await mapGmailReads(page.messages ?? []) { entry in

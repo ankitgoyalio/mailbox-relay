@@ -11,11 +11,14 @@ struct InventoryCache: Sendable {
     init(configuration: RelayConfiguration, configPath: String, credentials: String?) throws {
         path = try RelayState.stateURL(configuration: configuration, configPath: configPath).path
         state = StateBinding(configuration: configuration)
-        let deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
+        var deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
+        #if DEBUG && !MBRELAY_CONFIGURED
+        if let fixture = configuration.fixture { deployment = fixture.inventoryDeployment }
+        #endif
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         let fields = [state.primaryEmail, state.secondaryEmail, state.service, state.fixtureApprovalFingerprint ?? "",
-                      credentials ?? "", try sha256(encoder.encode(deployment))]
+                      credentials ?? "", try sha256(encoder.encode(deployment?.identity))]
         binding = sha256(Data(fields.joined(separator: "\0").utf8))
     }
 

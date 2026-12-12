@@ -5,6 +5,32 @@ import Testing
 
 extension CLIIntegrationTests {
     struct ActivationCLITests {
+        #if DEBUG && !MBRELAY_CONFIGURED
+        @Test
+        func validationReusesInventoriesAcrossBootsUntilDeploymentOrGrantsChange() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            var configuration = RelayConfiguration(server.baseURL)
+            let relay = try RelayCLI(configuration)
+            func validate(executable: String) throws -> Bool {
+                configuration.fixture?["inventoryDeployment"] = [
+                    "environment": "development", "bootSession": UUID().uuidString,
+                    "hostFingerprint": "host", "executableSHA256": executable,
+                    "configurationSHA256": "config", "launchAgentSHA256": "job", "loginUID": 501
+                ] as JSONObject
+                try configuration.write(to: relay.config)
+                server.clearRequests()
+                _ = try mailboxEvidence(relay)
+                return server.requests.contains { $0.path == messagesPath }
+            }
+            try #expect(validate(executable: "first"))
+            try #expect(!validate(executable: "first"))
+            try #expect(validate(executable: "updated"))
+            configuration.fixture?["primary"] = ["accessToken": "renewed", "scopes": [scopePrefix + "gmail.metadata"]]
+            try #expect(validate(executable: "updated"))
+        }
+        #endif
+
         @Test
         func incompleteChangeRecordCannotConfirmCachedUniqueness() throws {
             let mailbox = ActivationMailbox()
@@ -24,6 +50,8 @@ extension CLIIntegrationTests {
         @Test
         func validationChecksTheFasterMailboxAgainAfterTheOtherScanFinishes() throws {
             let mailbox = ActivationMailbox()
+            let refreshing = TestSignal(), resume = TestSignal()
+            defer { resume.signal() }
             let listed = TestSignal(), finished = TestSignal(), duplicate = TestSignal()
             let server = try FakeGmail { request in
                 if request.token == secondaryToken {
@@ -35,6 +63,8 @@ extension CLIIntegrationTests {
                         finished.signal()
                     }
                     if request.path == historyPath {
+                        refreshing.signal()
+                        _ = resume.wait(5)
                         return GmailResponse(200, ["historyId": "51", "history": [
                             ["id": "51", "messagesAdded": [["message": ["id": "late"]]]]
                         ]])
@@ -51,10 +81,44 @@ extension CLIIntegrationTests {
             let relay = try RelayCLI(RelayConfiguration(server.baseURL))
             let plan = relay.scratch.file("plan.json")
             try writePlan(to: plan)
-            let result = try relay.run("validate-mailboxes", plan.path)
+            let validation = try relay.start(["validate-mailboxes", plan.path])
+            try #require(refreshing.wait(3))
+            let progress = try validation.stderrSoFar()
+            #expect(progress.contains("Secondary mailbox: refreshing history"))
+            #expect(!progress.contains(", complete"))
+            resume.signal()
+            let result = try validation.wait()
+            #expect(result.stderr.contains("Secondary mailbox: 7/? indexed"))
+            #expect(result.stderr.components(separatedBy: ", complete").count == 3)
             let report = try ValidationReport.decode(result.stdout)
             #expect(report.samples["forwarded"]?.outcome == "ambiguous")
             #expect(!report.passed)
+        }
+
+        @Test
+        func emptyPageWithPositiveEstimateCannotFinishAResumedInventory() throws {
+            let mailbox = ActivationMailbox()
+            mailbox.secondaryPages?.append(["duplicate"])
+            mailbox.secondary["duplicate"] = message("duplicate", "<forwarded@example.test>", "TRASH")
+            var incomplete = true
+            let server = try FakeGmail { request in
+                if incomplete, request.path == messagesPath, request.token == secondaryToken, request.query["pageToken"] != nil {
+                    return GmailResponse(200, ["messages": [], "resultSizeEstimate": 6])
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
+            for _ in 0..<2 {
+                let result = try relay.run("validate-mailboxes", plan.path)
+                #expect(result.status != 0)
+                #expect(result.stdout.isEmpty)
+                #expect(result.stderr.contains("incomplete inventory page"))
+            }
+            incomplete = false
+            let result = try relay.run("validate-mailboxes", plan.path)
+            try #expect(ValidationReport.decode(result.stdout).samples["forwarded"]?.outcome == "ambiguous")
         }
 
         @Test
@@ -1149,7 +1213,7 @@ extension CLIIntegrationTests {
     }
 }
 
-private class ActivationMailbox: ApplyMailbox {
+class ActivationMailbox: ApplyMailbox {
     var inventoryAvailable = true
 
     override init() {

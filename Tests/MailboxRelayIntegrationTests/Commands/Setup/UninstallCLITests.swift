@@ -67,6 +67,45 @@ extension CLIIntegrationTests {
         }
 
         @Test
+        func uninstallWaitsForValidationAndQueuedValidationCannotRecreateInventories() throws {
+            let scanning = TestSignal(), finishScan = TestSignal()
+            let revoking = TestSignal(), finishRemoval = TestSignal()
+            defer { finishScan.signal(); finishRemoval.signal() }
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail { request in
+                if request.path == "/revoke" {
+                    revoking.signal()
+                    _ = finishRemoval.wait(5)
+                    return GmailResponse(200)
+                }
+                if request.path == messagesPath, request.token == primaryToken {
+                    scanning.signal()
+                    _ = finishScan.wait(5)
+                }
+                return mailbox.response(to: request)
+            }
+            let installation = try Installation(origin: server.baseURL)
+            let plan = installation.root.file("plan.json")
+            try writeValidationPlan(to: plan, start: "90", identities: [
+                "forwarded": "forwarded", "directWithoutFilter": "directWithoutFilter", "directWithFilter": "directWithFilter"
+            ])
+            let arguments = ["--config", installation.file("relay.json").path, "validate-mailboxes", plan.path]
+            let active = try RelayProcess(arguments)
+            try #require(scanning.wait(3))
+            let uninstall = try installation.start()
+            #expect(!revoking.wait(0.4))
+            finishScan.signal()
+            try #expect(active.wait().status == 0)
+            try #require(revoking.wait(3))
+            let queued = try RelayProcess(arguments)
+            #expect(!queued.hasExited(within: 0.25))
+            finishRemoval.signal()
+            try #expect(uninstall.wait().stdout.contains("Local uninstall complete"))
+            try #expect(queued.wait().status != 0)
+            #expect(!FileManager.default.fileExists(atPath: installation.directory.path))
+        }
+
+        @Test
         func waitsForActiveWorkBeforeStoppingService() throws {
             let installation = try Installation()
             let lock = installation.file("relay.json.sqlite3.lock")

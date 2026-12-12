@@ -180,6 +180,16 @@ do {
     #endif
     let command = try CLICommand.parse(arguments)
 
+    // Hold a shared directory lock across both scans and the final refresh.
+    // Load configuration only after locking so a waiter sees a completed uninstall.
+    var directory: Int32 = -1
+    defer { if directory >= 0 { close(directory) } }
+    if command == .validateMailboxes || command == .preview {
+        let parent = URL(fileURLWithPath: path).deletingLastPathComponent()
+        directory = open(parent.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_SHLOCK)
+        guard directory >= 0 else { throw RelayFailure("Could not lock the relay configuration directory.") }
+    }
+
     let configuration = try RelayConfiguration.load(from: path)
     let log = OperationalLog(configuration: configuration, configPath: path)
     if configuration.fixture != nil || path == LoginDeployment.configPath { try log.rotate() }

@@ -29,8 +29,30 @@ actor ValidationProgress {
         }
         try Task.checkCancellation()
         indexed = messages.count
-        report(complete: true)
         return messages
+    }
+
+    func refresh(
+        _ client: GmailClient, original: GmailProfile, scan: [GmailMessageMetadata], interval: Duration
+    ) async throws -> [GmailMessageMetadata] {
+        reportRefresh()
+        async let _: Void = heartbeat(interval: interval, refreshing: true)
+        let current: GmailProfile = try await client.get("profile")
+        guard current.emailAddress.caseInsensitiveCompare(original.emailAddress) == .orderedSame else {
+            throw RelayFailure("Mailbox changed during validation.")
+        }
+        if current.historyId == original.historyId { return scan }
+        return try await client.mailboxInventory()
+    }
+
+    func complete(count: Int) {
+        indexed = count
+        report(complete: true)
+    }
+
+    private func reportRefresh() {
+        let line = "\(role.name): refreshing history, \(indexed) indexed, ETA unknown\n"
+        try? FileHandle.standardError.write(contentsOf: Data(line.utf8))
     }
 
     private func update(indexed: Int, reused: Int) {
@@ -38,10 +60,10 @@ actor ValidationProgress {
         self.reused = reused
     }
 
-    private func heartbeat(interval: Duration) async throws {
+    private func heartbeat(interval: Duration, refreshing: Bool = false) async throws {
         while true {
             try await Task.sleep(for: interval)
-            report()
+            if refreshing { reportRefresh() } else { report() }
         }
     }
 

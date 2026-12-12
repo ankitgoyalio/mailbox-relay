@@ -81,22 +81,19 @@ struct MailboxValidation {
         // Take one exact-header inventory per mailbox, including Spam and Trash.
         // Reuse the Secondary snapshot for the samples and the mismatch preview.
         let clients = [mailboxes.primary, mailboxes.secondary]
-        let scans = try await mapGmailReads(clients) { client in
-            let profile = client.role == .primary ? mailboxes.primaryProfile : mailboxes.secondaryProfile
-            let progress = ValidationProgress(role: client.role, total: profile.messagesTotal)
-            return try await progress.scan(client, interval: configuration.fixture == nil ? .seconds(30) : .seconds(1))
+        let interval: Duration = configuration.fixture == nil ? .seconds(30) : .seconds(1)
+        let profiles = [mailboxes.primaryProfile, mailboxes.secondaryProfile]
+        let progress = clients.indices.map { ValidationProgress(role: clients[$0].role, total: profiles[$0].messagesTotal) }
+        let scans = try await mapGmailReads(Array(clients.indices)) { i in
+            try await progress[i].scan(clients[i], interval: interval)
         }
         try Task.checkCancellation()
-        // One scan can finish hours before its peer. Check both accounts again
-        // after the slower scan and refresh changed inventories before pairing.
-        let inventories = try await mapGmailReads(Array(clients.enumerated())) { offset, client in
-            let original = client.role == .primary ? mailboxes.primaryProfile : mailboxes.secondaryProfile
-            let current: GmailProfile = try await client.get("profile")
-            guard current.emailAddress.caseInsensitiveCompare(original.emailAddress) == .orderedSame else {
-                throw RelayFailure("Mailbox changed during validation.")
-            }
-            if current.historyId == original.historyId { return scans[offset] }
-            return try await client.mailboxInventory()
+        // One scan can finish hours before its peer. Recheck both before reporting completion.
+        let inventories = try await mapGmailReads(Array(clients.indices)) { i in
+            try await progress[i].refresh(clients[i], original: profiles[i], scan: scans[i], interval: interval)
+        }
+        for i in clients.indices {
+            await progress[i].complete(count: inventories[i].count)
         }
         let (inventory, secondaryInventory) = (inventories[0], inventories[1])
         let secondaryByIdentity = secondaryInventory.reduce(into: [String: [GmailMessageMetadata]]()) { index, message in
