@@ -1,0 +1,57 @@
+// OperationalLog.swift
+
+import Darwin
+import Foundation
+
+struct OperationalLog {
+    let directory: URL
+    let now: Date
+
+    init(configuration: RelayConfiguration, configPath: String) {
+        directory = URL(fileURLWithPath: configPath).deletingLastPathComponent()
+            .appendingPathComponent("Logs-" + RelayBuild.environment)
+        now = configuration.fixture?.now ?? Date()
+    }
+
+    private var privateDirectory: Bool {
+        var info = stat()
+        return lstat(directory.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+            && info.st_uid == getuid() && info.st_mode & 0o077 == 0
+    }
+
+    private func day(_ date: Date) -> String {
+        String(date.ISO8601Format().prefix(10))
+    }
+
+    func append(_ data: Data, failure: Bool = false) throws {
+        let unsafe = RelayFailure("Could not write a private relay log.")
+        guard mkdir(directory.path, 0o700) == 0 || errno == EEXIST, privateDirectory else { throw unsafe }
+        let name = "validation." + day(now) + (failure ? ".err" : ".jsonl")
+        let descriptor = open(directory.appendingPathComponent(name).path,
+                              O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
+        guard descriptor >= 0 else { throw unsafe }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(),
+              info.st_nlink == 1, info.st_mode & 0o077 == 0 else { throw unsafe }
+        try file.write(contentsOf: data)
+    }
+
+    func rotate() throws {
+        guard privateDirectory else { return }
+        let oldest = day(now.addingTimeInterval(-29 * 86400))
+        for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) {
+            let parts = name.components(separatedBy: ".")
+            guard parts.count == 3, parts[0] == "validation", ["jsonl", "err"].contains(parts[2]),
+                  parts[1] < oldest, let date = try? Date(parts[1] + "T00:00:00Z", strategy: .iso8601),
+                  day(date) == parts[1] else { continue }
+            let path = directory.appendingPathComponent(name).path
+            var info = stat()
+            guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_nlink == 1, info.st_uid == getuid() else { continue }
+            if unlink(path) != 0 && errno != ENOENT {
+                throw RelayFailure("Could not remove an expired relay log.")
+            }
+        }
+    }
+}

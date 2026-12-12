@@ -181,10 +181,10 @@ func evidenceDecoder() -> JSONDecoder {
     return decoder
 }
 
-func printEvidence(_ evidence: some Encodable) throws {
+func printEvidence(_ evidence: some Encodable, log: OperationalLog? = nil) throws {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     encoder.dateEncodingStrategy = .iso8601
-    let data = try encoder.encode(evidence)
-    FileHandle.standardOutput.write(data + Data([10]))
+    let data = try encoder.encode(evidence) + Data([10])
+    if let log { try log.append(data) } else { FileHandle.standardOutput.write(data) }
 }

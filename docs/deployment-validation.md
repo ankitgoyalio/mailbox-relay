@@ -84,16 +84,39 @@ forward the same loopback port on both machines, supply `--callback-port PORT`
 and open the consent URLs in the client browser. Enrollment verifies existing
 grants when both are already present.
 
+## Local diagnostics and sharing
+
+The CLI and service send no analytics, installation events, crash reports or
+diagnostics to the publisher. Scheduled runs write private files (0600) in
+`Logs-development` or `Logs-production` (0700) inside the selected relay
+directory. Each configured command, including scheduled sync, removes daily
+logs older than today and the preceding 29 UTC dates. If the Mac is off,
+cleanup resumes on the next run.
+
+The JSON lines contain sync times, counts and health flags or authentication
+evidence with scopes, local identifiers and fingerprints. Errors record the
+time and a generic failure notice. Use `status` for troubleshooting. The
+database, Checkpoint, Pending updates, validation reports and evidence copied
+into `sync-approval.json` stay outside rotation.
+
+To ask for help, review the output locally and copy only the relevant time,
+environment and error or health summary into your support message. Remove
+addresses, identifiers and fingerprints. Keep credentials, authorization
+codes, message content, approval files and the database private.
+
 ## Verify the LaunchAgent
 
 Before first activation and while approval is invalid, the scheduled job
 refreshes both grants and reads both profiles. It records authentication
-evidence in `validation.jsonl`. Check the most recent successful record
-before starting mailbox validation.
+evidence in the daily JSON lines file. Check the most recent successful
+record before starting mailbox validation. The error file exists only if
+a scheduled run failed that day.
 
 ```fish
-tail -n 5 "$relay_dir/validation.jsonl"
-tail -n 5 "$relay_dir/validation.err"
+set logs "$relay_dir/Logs-"($relay --environment)
+set today (date -u +%F)
+tail -n 5 "$logs/validation.$today.jsonl"
+test -f "$logs/validation.$today.err"; and tail -n 5 "$logs/validation.$today.err"
 id -u
 ```
 
@@ -198,7 +221,7 @@ before you make changes. Restart it to collect read-only evidence.
    review and recover that gap first.
 2. Repeat LaunchAgent verification and mailbox validation. Keep the authentication
    record collected before the mailbox report. Resolve any errors in
-   `validation.err` before continuing.
+   the daily `.err` file before continuing.
 3. Replace the private approval file with the reviewed record and run
    `activate --approve` as above. A new approval file alone cannot authorize writes.
 

@@ -49,7 +49,7 @@ enum ScheduledSync {
         }
     }
 
-    static func run(configuration: RelayConfiguration, configPath: String) async throws {
+    static func run(configuration: RelayConfiguration, configPath: String, log: OperationalLog) async throws {
         if configuration.fixture != nil {
             try requireFixturePaths(configPath)
         } else {
@@ -59,7 +59,7 @@ enum ScheduledSync {
         try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, createState in
             let status = try state?.status() ?? RelayStatus(progress: .empty, pending: [])
             if status.progress.historyGap != nil {
-                try printStatus(status, fixture: configuration.fixture != nil)
+                try printStatus(status, fixture: configuration.fixture != nil, log: log)
                 return
             }
             func verifyReadOnly(pause: String? = nil) async throws {
@@ -67,7 +67,7 @@ enum ScheduledSync {
                     if configuration.fixture != nil {
                         _ = try await GmailAccess.verify(configuration: configuration)
                     } else {
-                        try await LiveDeployment.verify(configuration: configuration, configPath: configPath)
+                        try await LiveDeployment.verify(configuration: configuration, configPath: configPath, log: log)
                     }
                     try state?.finishScheduledRun()
                 } catch {
@@ -77,7 +77,7 @@ enum ScheduledSync {
                 if configuration.fixture != nil || pause != nil {
                     var verified = try state?.status() ?? status
                     verified.pause = pause
-                    try printStatus(verified, fixture: configuration.fixture != nil)
+                    try printStatus(verified, fixture: configuration.fixture != nil, log: log)
                 }
             }
 
@@ -113,7 +113,7 @@ enum ScheduledSync {
                 }
                 throw error
             }
-            try printStatus(state.status(), fixture: configuration.fixture != nil)
+            try printStatus(state.status(), fixture: configuration.fixture != nil, log: log)
         }
     }
 
@@ -176,22 +176,21 @@ enum ScheduledSync {
         }
     }
 
-    private static func printStatus(_ status: RelayStatus, fixture: Bool) throws {
+    private static func printStatus(_ status: RelayStatus, fixture: Bool, log: OperationalLog) throws {
         if fixture {
             status.printReport()
-            return
         }
         struct Event: Encodable {
             let event = "sync"
             let lastSuccessfulRun: String?
             let pendingUpdates: Int
-            let pause: String?
-            let scheduledFailure: String?
+            let observedAt: Date
+            let paused: Bool
+            let failed: Bool
         }
-        let pause = status.progress.historyGap == nil ? status.pause : "History gap"
         try printEvidence(Event(
-            lastSuccessfulRun: status.progress.lastSuccessfulRun, pendingUpdates: status.pending.count, pause: pause,
-            scheduledFailure: status.scheduledFailure
-        ))
+            lastSuccessfulRun: status.progress.lastSuccessfulRun, pendingUpdates: status.pending.count, observedAt: log.now,
+            paused: status.progress.historyGap != nil || status.pause != nil, failed: status.scheduledFailure != nil
+        ), log: log)
     }
 }

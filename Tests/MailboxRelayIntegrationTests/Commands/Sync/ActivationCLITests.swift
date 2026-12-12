@@ -5,6 +5,77 @@ import Testing
 
 extension CLIIntegrationTests {
     struct ActivationCLITests {
+        private var logDirectory: String {
+            #if MBRELAY_PRODUCTION
+            "Logs-production"
+            #else
+            "Logs-development"
+            #endif
+        }
+
+        @Test
+        func scheduledLogsArePrivateAndResumeAfterRotation() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            var configuration = RelayConfiguration(server.baseURL)
+            let relay = try RelayCLI(configuration)
+            let logs = relay.scratch.file(logDirectory)
+            let files = FileManager.default
+            for date in ["2026-01-30", "2026-03-01"] {
+                configuration.fixture?["now"] = date + "T12:00:00Z"
+                configuration.fixture?["primary"] = ["accessToken": "rejected", "scopes": [scopePrefix + "gmail.metadata"]]
+                try configuration.write(to: relay.config)
+                try #expect(relay.run("sync").status != 0)
+                configuration.fixture?["primary"] = ["accessToken": primaryToken, "scopes": [scopePrefix + "gmail.metadata"]]
+                try configuration.write(to: relay.config)
+                try relay.success("sync")
+                try relay.success("sync")
+                let names = try files.contentsOfDirectory(atPath: logs.path).sorted()
+                #expect(names == ["validation.\(date).err", "validation.\(date).jsonl"])
+                for name in names {
+                    let url = logs.appendingPathComponent(name)
+                    let attributes = try files.attributesOfItem(atPath: url.path)
+                    #expect(attributes[.posixPermissions] as? Int == 0o600)
+                    let text = try String(contentsOf: url, encoding: .utf8)
+                    #expect(text.split(separator: "\n").count == (name.hasSuffix(".err") ? 1 : 2))
+                    for secret in [primaryToken, secondaryToken, primaryEmail, "rejected", "fixture authentication detail"] {
+                        #expect(!text.contains(secret))
+                    }
+                }
+            }
+        }
+
+        @Test
+        func statusPrunesOnlyExpiredOperationalLogsAndKeepsApprovalEvidence() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["now"] = "2026-03-01T12:00:00Z"
+            let relay = try RelayCLI(configuration)
+            let evidence = try mailboxEvidence(relay)
+            let activate = ["activate", "--approve", "--fixture-evidence", evidence.path]
+            try relay.success(activate)
+            mailbox.searches["existing@example.test"] = nil
+            mailbox.history[HistoryPage("100")] = GmailResponse(
+                200,
+                ["historyId": "105", "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]]
+            )
+            try #require(relay.success("sync").contains("Pending updates: 1"))
+            let files = FileManager.default
+            try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: evidence.path)
+            let logs = relay.scratch.file(logDirectory)
+            try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: relay.state.path)
+            for name in ["validation.2026-01-30.jsonl", "validation.2026-01-30.err", "validation.2026-01-31.jsonl", "other.err"] {
+                try Data("example".utf8).write(to: logs.appendingPathComponent(name))
+            }
+            let status = try relay.success("status")
+            #expect(status.contains("Checkpoint: 105"))
+            #expect(status.contains("Pending updates: 1"))
+            let remaining = try files.contentsOfDirectory(atPath: logs.path).sorted()
+            #expect(remaining == ["other.err", "validation.2026-01-31.jsonl", "validation.2026-03-01.jsonl"])
+            try #expect(relay.success(activate) == status)
+        }
+
         @Test
         func changedGrantsTriggerReadOnlyRevalidationUntilExplicitApproval() throws {
             let mailbox = ActivationMailbox()
@@ -326,7 +397,14 @@ extension CLIIntegrationTests {
                 try RelayProcess(["--config", relay.config.path] + arguments,
                                  executable: URL(fileURLWithPath: binary)).wait()
             }
+            let oldLog = development.scratch.file("Logs-development/validation.2001-01-01.err")
+            try FileManager.default.createDirectory(at: oldLog.deletingLastPathComponent(), withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            try Data("development".utf8).write(to: oldLog)
+            _ = try runProduction(development, ["sync"]).successful()
+            try #expect(String(contentsOf: oldLog, encoding: .utf8) == "development")
             let evidence = try mailboxEvidence(development)
+            #expect(!FileManager.default.fileExists(atPath: oldLog.path))
             let activate = ["activate", "--approve", "--fixture-evidence", evidence.path]
             let before = try development.success(activate)
             #expect(before.contains("Environment: development"))
