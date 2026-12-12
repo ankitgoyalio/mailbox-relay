@@ -21,7 +21,7 @@ struct InventoryCache: Sendable {
 
     func load(
         client: GmailClient, matching identity: MessageIdentity? = nil,
-        progress: (@Sendable (Int, Int) async -> Void)? = nil
+        progress: InventoryProgress? = nil
     ) async throws -> [GmailMessageMetadata] {
         let file = path + "." + client.role.rawValue + ".inventory"
         let lock = try RelayState.openPrivateFile(file + ".lock")
@@ -52,7 +52,7 @@ struct InventoryCache: Sendable {
         func save(_ messages: [GmailMessageMetadata]) throws {
             let encoder = JSONEncoder()
             for message in messages {
-                let identity = if case .valid(let value) = message.identityHeader { value.value } else { nil as String? }
+                let identity: String? = if case .valid(let value) = message.identityHeader { value.value } else { nil }
                 try db.run("INSERT OR REPLACE INTO messages VALUES (?, ?, ?)", [
                     message.id, String(decoding: try encoder.encode(message), as: UTF8.self), identity
                 ])

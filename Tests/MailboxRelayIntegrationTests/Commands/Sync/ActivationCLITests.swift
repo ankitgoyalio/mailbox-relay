@@ -6,6 +6,58 @@ import Testing
 extension CLIIntegrationTests {
     struct ActivationCLITests {
         @Test
+        func incompleteChangeRecordCannotConfirmCachedUniqueness() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let evidence = try mailboxEvidence(relay)
+            mailbox.currentHistoryID = "110"
+            mailbox.history[HistoryPage("100")] = GmailResponse(200, ["historyId": "110", "history": [["id": "110"]]])
+            let result = try relay.run("activate", "--approve", "--fixture-evidence", evidence.path)
+            #expect(result.status != 0)
+            let status = try relay.success("status")
+            #expect(status.contains("Activation: inactive"))
+            #expect(status.contains("Checkpoint: none"))
+            #expect(!server.requests.contains { $0.method == "POST" })
+        }
+
+        @Test
+        func validationChecksTheFasterMailboxAgainAfterTheOtherScanFinishes() throws {
+            let mailbox = ActivationMailbox()
+            let listed = TestSignal(), finished = TestSignal(), duplicate = TestSignal()
+            let server = try FakeGmail { request in
+                if request.token == secondaryToken {
+                    if request.path == messagesPath { listed.signal() }
+                    if request.path == profilePath, listed.isSet {
+                        if duplicate.isSet {
+                            return GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "51"])
+                        }
+                        finished.signal()
+                    }
+                    if request.path == historyPath {
+                        return GmailResponse(200, ["historyId": "51", "history": [
+                            ["id": "51", "messagesAdded": [["message": ["id": "late"]]]]
+                        ]])
+                    }
+                    if request.path == messagesPath + "/late" {
+                        return GmailResponse(200, message("late", "<forwarded@example.test>", "TRASH").body)
+                    }
+                } else if request.path == messagesPath {
+                    guard finished.wait(3) else { return GmailResponse(503) }
+                    duplicate.signal()
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
+            let result = try relay.run("validate-mailboxes", plan.path)
+            let report = try ValidationReport.decode(result.stdout)
+            #expect(report.samples["forwarded"]?.outcome == "ambiguous")
+            #expect(!report.passed)
+        }
+
+        @Test
         func incompleteInventoryCannotBecomeValidationEvidence() throws {
             let mailbox = ActivationMailbox()
             let server = try FakeGmail { request in
@@ -101,10 +153,14 @@ extension CLIIntegrationTests {
                             ["id": "55", "messagesDeleted": [["message": ["id": "s-directWithoutFilter"]]]]
                         ]])
                     }
-                    if request.path == messagesPath, !changed {
+                    if request.path == messagesPath + "/s-directWithFilter" {
+                        if changed {
+                            return GmailResponse(200, message("s-directWithFilter", "<directWithFilter@example.test>", "SPAM").body)
+                        }
                         changed = true
-                        mailbox.secondary["duplicate"] = message("duplicate", "<forwarded@example.test>", "TRASH")
-                        mailbox.secondary["s-directWithFilter"]?.labels = ["SPAM"]
+                    }
+                    if request.path == messagesPath + "/duplicate" {
+                        return GmailResponse(200, message("duplicate", "<forwarded@example.test>", "TRASH").body)
                     }
                 }
                 return mailbox.response(to: request)
@@ -243,6 +299,11 @@ extension CLIIntegrationTests {
             try relay.success("reconnect", "secondary")
             try #expect(relay.run(activate).status != 0)
             mailbox.currentHistoryID = "110"
+            // Inventory is still at validation's position. Sync already consumed the first change.
+            mailbox.history[HistoryPage("100")] = GmailResponse(200, ["historyId": "110", "history": [
+                ["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]],
+                ["id": "110", "labelsAdded": [label("p-unread", "UNREAD")]]
+            ]])
             mailbox.history[HistoryPage("105")] = GmailResponse(
                 200, ["historyId": "110", "history": [["id": "110", "labelsAdded": [label("p-unread", "UNREAD")]]]]
             )

@@ -73,9 +73,15 @@ extension GmailClient {
         var deleted: Set<String> = []
         let history = try await readHistory(after: checkpoint) { record in
             let events = [record.messagesAdded, record.labelsAdded, record.labelsRemoved].compactMap { $0 }.joined()
+            guard !events.isEmpty || record.messages?.isEmpty == false || record.messagesDeleted?.isEmpty == false else {
+                throw RelayFailure("Gmail returned an incomplete \(role.name) inventory history record.")
+            }
             changed.formUnion(events.map(\.message.id))
             changed.formUnion((record.messages ?? []).map(\.id))
             deleted.formUnion((record.messagesDeleted ?? []).map(\.message.id))
+        }
+        guard !changed.isEmpty || !deleted.isEmpty else {
+            throw RelayFailure("Gmail returned no changes for an advanced \(role.name) inventory history ID.")
         }
         return (history, changed.subtracting(deleted).sorted(), deleted)
     }

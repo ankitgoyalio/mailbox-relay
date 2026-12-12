@@ -80,12 +80,24 @@ struct MailboxValidation {
 
         // Take one exact-header inventory per mailbox, including Spam and Trash.
         // Reuse the Secondary snapshot for the samples and the mismatch preview.
-        let inventories = try await mapGmailReads([mailboxes.primary, mailboxes.secondary]) { client in
+        let clients = [mailboxes.primary, mailboxes.secondary]
+        let scans = try await mapGmailReads(clients) { client in
             let profile = client.role == .primary ? mailboxes.primaryProfile : mailboxes.secondaryProfile
             let progress = ValidationProgress(role: client.role, total: profile.messagesTotal)
             return try await progress.scan(client, interval: configuration.fixture == nil ? .seconds(30) : .seconds(1))
         }
         try Task.checkCancellation()
+        // One scan can finish hours before its peer. Check both accounts again
+        // after the slower scan and refresh changed inventories before pairing.
+        let inventories = try await mapGmailReads(Array(clients.enumerated())) { offset, client in
+            let original = client.role == .primary ? mailboxes.primaryProfile : mailboxes.secondaryProfile
+            let current: GmailProfile = try await client.get("profile")
+            guard current.emailAddress.caseInsensitiveCompare(original.emailAddress) == .orderedSame else {
+                throw RelayFailure("Mailbox changed during validation.")
+            }
+            if current.historyId == original.historyId { return scans[offset] }
+            return try await client.mailboxInventory()
+        }
         let (inventory, secondaryInventory) = (inventories[0], inventories[1])
         let secondaryByIdentity = secondaryInventory.reduce(into: [String: [GmailMessageMetadata]]()) { index, message in
             if case .valid(let identity) = message.identityHeader {

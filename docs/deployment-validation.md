@@ -219,6 +219,19 @@ change during a scan. A `?` means Gmail omitted the total. The ETA stays
 unknown until the scan has measured throughput and has a usable total.
 Wait for the final report even if the indexed count reaches the estimate.
 
+If validation stops, rerun the same command. The relay saves each complete
+page of up to 100 messages in a private SQLite inventory for that mailbox.
+Both inventories include Spam and Trash for duplicate detection. They store
+Gmail IDs, Message-ID headers, labels and scan positions beside the relay
+database. Uninstall removes them. Keep these files private.
+
+The relay checks each inventory against Gmail history before reuse. If a
+page token or inventory history expires, the command fails. Retry to rebuild
+the affected inventory. If the validation plan's own history has expired,
+capture a new validation checkpoint and repeat the known actions instead.
+First activation can reuse the Primary inventory and still establishes a
+fresh sync Checkpoint. A saved inventory never grants approval.
+
 Require `environment: live` and `passed: true`. Each delivery path must show
 one exact match in each mailbox. The reported history must show read followed
 by unread on the existing example. Review the aggregate mismatch counts and
