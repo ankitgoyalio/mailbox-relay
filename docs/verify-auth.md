@@ -63,6 +63,14 @@ the last successful run, its checkpoint, and the Pending updates by Primary
 Gmail message ID. A failed poll leaves the previous checkpoint and queue
 available for a retry.
 Scheduled sync failures remain visible until the next successful scheduled run.
+
+A rejected refresh grant pauses writes. Check `status` for the affected mailbox
+and its reconnect command. Scheduled runs keep checking authorization and clear
+the warning once both mailboxes verify. Replacing credentials still requires
+renewed approval. For connectivity failures, Google service errors and quota
+limits, let the relay retry. It backs off on refresh and read requests and
+keeps unconfirmed updates queued for a later sync.
+
 If Gmail reports that the checkpoint has expired, the relay records a History gap
 and pauses intake while preserving the existing Pending updates.
 

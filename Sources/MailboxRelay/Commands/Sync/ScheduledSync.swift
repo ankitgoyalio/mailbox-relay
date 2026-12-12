@@ -71,7 +71,7 @@ enum ScheduledSync {
                     }
                     try state?.finishScheduledRun()
                 } catch {
-                    try (state ?? createState()).recordScheduledFailure(failureMessage(for: error))
+                    try (state ?? createState()).recordScheduledFailure(failureMessage(for: error), rejected: (error as? RejectedGrant)?.role)
                     throw error
                 }
                 if configuration.fixture != nil || pause != nil {
@@ -96,9 +96,11 @@ enum ScheduledSync {
 
             do {
                 try await SyncRun.run(state: state, at: configuration.fixture?.now) {
-                    try await GmailAccess.verify(
+                    let verified = try await GmailAccess.verify(
                         configuration: configuration, expectedCredentialFingerprint: approval?.credentialFingerprint
                     )
+                    try state.clearRejectedGrant()
+                    return verified
                 } setSecondaryUnread: { mailboxes, id, isUnread in
                     if let approval {
                         try await mailboxes.secondary.setLiveUnread(messageID: id, isUnread: isUnread, approval: approval)
@@ -109,7 +111,7 @@ enum ScheduledSync {
                 try state.finishScheduledRun(at: configuration.fixture?.now ?? Date())
             } catch {
                 if try state.progress().historyGap == nil {
-                    try state.recordScheduledFailure(failureMessage(for: error))
+                    try state.recordScheduledFailure(failureMessage(for: error), rejected: (error as? RejectedGrant)?.role)
                 }
                 throw error
             }
@@ -118,6 +120,7 @@ enum ScheduledSync {
     }
 
     private static func failureMessage(for error: any Error) -> String {
+        if let failure = error as? GoogleRequestFailure { return failure.localizedDescription }
         if let http = error as? GmailHTTPError { return http.localizedDescription }
         if let advanced = error as? PrimaryHistoryAdvanced { return advanced.localizedDescription }
         return "The scheduled sync did not complete. Review the sync diagnostic and retry."
@@ -190,7 +193,7 @@ enum ScheduledSync {
         }
         try printEvidence(Event(
             lastSuccessfulRun: status.progress.lastSuccessfulRun, pendingUpdates: status.pending.count, observedAt: log.now,
-            paused: status.progress.historyGap != nil || status.pause != nil, failed: status.scheduledFailure != nil
+            paused: status.progress.historyGap != nil || status.pause != nil || status.rejectedGrant != nil, failed: status.scheduledFailure != nil
         ), log: log)
     }
 }

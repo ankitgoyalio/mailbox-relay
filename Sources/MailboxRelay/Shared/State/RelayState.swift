@@ -51,10 +51,12 @@ struct RelayStatus {
     var unmatched = 0
     var activation: String? = nil
     var pause: String? = nil
+    var rejectedGrant: MailboxRole? = nil
     var scheduledFailure: String? = nil
 
     func printReport() {
         let health = if progress.historyGap != nil { "History gap" }
+        else if rejectedGrant != nil { "Paused" }
         else if scheduledFailure != nil { "Failed" }
         else if pause != nil { "Paused" }
         else if progress.checkpoint != nil { "Ready" }
@@ -63,6 +65,7 @@ struct RelayStatus {
         print("Health: \(health)")
         print("Activation: \(activation == nil ? "inactive" : "active")")
         if let pause { print("Pause: \(pause)") }
+        if let rejectedGrant { print("Pause: \(RejectedGrant(role: rejectedGrant).localizedDescription)") }
         if let scheduledFailure { print("Scheduled sync failure: \(scheduledFailure)") }
         print("Checkpoint: \(progress.checkpoint ?? "none")")
         print("Last successful run: \(progress.lastSuccessfulRun ?? "none")")
@@ -199,7 +202,7 @@ struct RelayState {
     func status() throws -> RelayStatus {
         var report = try RelayStatus(
             progress: progress(), pending: pendingUpdates(), activation: activation(),
-            scheduledFailure: scheduledFailure()
+            rejectedGrant: rejectedGrant(), scheduledFailure: scheduledFailure()
         )
         guard try !database.query(
             "SELECT 1 FROM sqlite_schema WHERE name = 'apply_outcomes'", decode: { _ in true }
@@ -219,7 +222,20 @@ struct RelayState {
         return report
     }
 
-    func recordScheduledFailure(_ message: String) throws {
+    private func rejectedGrant() throws -> MailboxRole? {
+        guard try !database.query(
+            "SELECT 1 FROM sqlite_schema WHERE name = 'rejected_grant'", decode: { _ in true }
+        ).isEmpty else { return nil }
+        return try database.query("SELECT role FROM rejected_grant") {
+            MailboxRole(rawValue: $0.text(0) ?? "")
+        }.first ?? nil
+    }
+
+    func clearRejectedGrant() throws {
+        if try rejectedGrant() != nil { try database.execute("DELETE FROM rejected_grant") }
+    }
+
+    func recordScheduledFailure(_ message: String, rejected: MailboxRole?) throws {
         try database.transaction {
             try database.execute("""
                 CREATE TABLE IF NOT EXISTS scheduled_sync_failure (
@@ -227,6 +243,12 @@ struct RelayState {
                     message TEXT NOT NULL
                 )
                 """)
+            if let rejected {
+                try database.execute("CREATE TABLE IF NOT EXISTS rejected_grant (singleton INTEGER PRIMARY KEY, role TEXT NOT NULL)")
+                try database.run("INSERT OR REPLACE INTO rejected_grant VALUES (1, ?)", [rejected.rawValue])
+                try database.execute("DELETE FROM scheduled_sync_failure")
+                return
+            }
             try database.run("""
                 INSERT INTO scheduled_sync_failure (singleton, message) VALUES (1, ?)
                 ON CONFLICT (singleton) DO UPDATE SET message = excluded.message
@@ -236,6 +258,7 @@ struct RelayState {
 
     func finishScheduledRun(at date: Date? = nil) throws {
         try database.transaction {
+            try clearRejectedGrant()
             if let date { try markSuccessfulRun(at: date) }
             if try scheduledFailure() != nil {
                 try database.execute("DELETE FROM scheduled_sync_failure")
