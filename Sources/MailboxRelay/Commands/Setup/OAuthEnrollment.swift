@@ -95,9 +95,9 @@ enum OAuthEnrollment {
 
     static let grantNotice = RelayBuild.allowsTemporaryGrants
         ? """
-        Warning: External Testing Gmail authorizations expire seven days after each account consents, even if Google omits the lifetime.
-        Testing grants cannot establish production durability. To approve temporary grants in development, set temporaryGrantsAccepted to true and durableGrantsVerified to false.
-        """
+            Warning: External Testing Gmail authorizations expire seven days after each account consents, even if Google omits the lifetime.
+            Testing grants cannot establish production durability. To approve temporary grants in development, set temporaryGrantsAccepted to true and durableGrantsVerified to false.
+            """
         : "Before approving sync, verify grant durability independently. A missing refresh token lifetime does not prove durability."
 
     private static let saveFailure = RelayFailure("Mailbox Relay could not save both grants. Writes remain paused.")

@@ -54,7 +54,7 @@ extension CLIIntegrationTests {
                     return response
                 }
                 var token = response.body
-                token["refresh_token_expires_in"] = 604800
+                token["refresh_token_expires_in"] = 604_800
                 return GmailResponse(200, token)
             }
             let relay = try RelayCLI(RelayConfiguration(google.baseURL))
