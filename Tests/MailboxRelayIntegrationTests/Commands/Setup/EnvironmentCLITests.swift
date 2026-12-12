@@ -37,7 +37,7 @@ extension CLIIntegrationTests {
                 "primaryEmail": primaryEmail, "secondaryEmail": secondaryEmail,
                 "fixture": ["baseURL": "http://127.0.0.1:1"]
             ], to: config)
-            for command in ["status", "sync"] {
+            for command in ["status", "sync", "disconnect"] {
                 let result = try RelayProcess(["--config", config.path, command]).wait()
                 #expect(result.status != 0)
                 #expect(result.stderr.contains("environment"))

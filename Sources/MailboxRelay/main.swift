@@ -6,6 +6,7 @@ let clientArguments = DesktopOAuthClient.configured == nil ? " PRIMARY_CLIENT_JS
 let usage = """
     Environment: \(RelayBuild.environment)
     Usage: \(RelayBuild.command) setup
+           \(RelayBuild.command) disconnect
            \(RelayBuild.command) enroll-login\(clientArguments) [--callback-port PORT]
            \(RelayBuild.command) --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
            \(RelayBuild.command) --config PATH validate-mailboxes PLAN
@@ -71,6 +72,11 @@ do {
         print(RelayBuild.environment)
         exit(0)
     }
+    if arguments == ["disconnect"] {
+        let path = LoginDeployment.configPath
+        try await Disconnect.run(configuration: RelayConfiguration.load(from: path), configPath: path)
+        exit(0)
+    }
     if arguments == ["setup"] {
         try await SetupWizard.run()
         exit(0)
@@ -106,10 +112,16 @@ do {
     arguments.removeSubrange(option...(option + 1))
     #if DEBUG && !MBRELAY_CONFIGURED
     if arguments == ["setup"] {
-        try await OAuthEnrollment.runFixture(configuration: RelayConfiguration.load(from: path))
+        try await OAuthEnrollment.runFixture(configuration: RelayConfiguration.load(from: path), configPath: path)
         exit(0)
     }
     #endif
+    if arguments == ["disconnect"] {
+        let configuration = try RelayConfiguration.load(from: path)
+        guard configuration.fixture != nil else { throw RelayFailure(usage) }
+        try await Disconnect.run(configuration: configuration, configPath: path)
+        exit(0)
+    }
     let command = try CLICommand.parse(arguments)
 
     let configuration = try RelayConfiguration.load(from: path)

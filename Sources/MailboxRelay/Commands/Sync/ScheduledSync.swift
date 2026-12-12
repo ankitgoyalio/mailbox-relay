@@ -58,6 +58,7 @@ enum ScheduledSync {
         }
         try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, createState in
             let status = try state?.status() ?? RelayStatus(progress: .empty, pending: [])
+            if status.disconnected { return }
             if status.progress.historyGap != nil {
                 try printStatus(status, fixture: configuration.fixture != nil, log: log)
                 return
@@ -125,7 +126,7 @@ enum ScheduledSync {
 
     static func status(configuration: RelayConfiguration, configPath: String) throws -> RelayStatus {
         var status = try RelayState.readStatus(configuration: configuration, configPath: configPath)
-        guard status.progress.historyGap == nil else { return status }
+        guard !status.disconnected, status.progress.historyGap == nil else { return status }
         if status.activation == nil {
             if configuration.fixture == nil { status.pause = "Waiting for operator activation." }
         } else {

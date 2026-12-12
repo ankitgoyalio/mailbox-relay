@@ -8,6 +8,26 @@ import Testing
 extension CLIIntegrationTests {
     struct EnrollmentCLITests {
         @Test
+        func disconnectPersistsUntilBothNewGrantsAreSaved() throws {
+            let allowSave = TestSignal()
+            let google = try FakeGmail { request in
+                if request.path == "/revoke" { return GmailResponse(200) }
+                if request.path == "/enroll-login-pair", !allowSave.isSet { return GmailResponse(500) }
+                return consent(request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(google.baseURL))
+            try relay.success("disconnect")
+            try #expect(relay.run("setup").status != 0)
+            try #expect(relay.success("status").contains("Disconnected"))
+            allowSave.signal()
+            try relay.success("setup")
+            try #expect(relay.success("sync").contains("Activation: inactive"))
+            google.clearRequests()
+            try relay.success("disconnect")
+            #expect(google.requests.map(\.path) == ["/revoke", "/revoke"])
+        }
+
+        @Test
         func failedPairSaveLeavesSetupUnapprovedAndCanBeRetried() throws {
             let fail = TestSignal()
             let google = try FakeGmail { request in
