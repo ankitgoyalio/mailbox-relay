@@ -92,6 +92,7 @@ actor GmailReadPacer {
 struct GmailProfile: Decodable, Sendable {
     let emailAddress: String
     let historyId: String
+    let messagesTotal: Int?
 }
 
 private actor GmailAccessToken {
@@ -335,13 +336,15 @@ enum GmailAccess {
             throw RelayFailure("The Primary mailbox and Secondary mailbox require separate Gmail grants.")
         }
 
-        let pacer = provider is GoogleRefresh
-            ? GmailReadPacer(spacing: configuration.fixture == nil ? .milliseconds(250) : .zero) : nil
+        func accountPacer() -> GmailReadPacer? {
+            guard provider is GoogleRefresh else { return nil }
+            return GmailReadPacer(spacing: configuration.fixture == nil ? .milliseconds(250) : .zero)
+        }
         let primary = client(
-            .primary, grant: primaryGrant, baseURL: baseURL, session: session, provider: provider, pacer: pacer
+            .primary, grant: primaryGrant, baseURL: baseURL, session: session, provider: provider, pacer: accountPacer()
         )
         let secondary = client(
-            .secondary, grant: secondaryGrant, baseURL: baseURL, session: session, provider: provider, pacer: pacer
+            .secondary, grant: secondaryGrant, baseURL: baseURL, session: session, provider: provider, pacer: accountPacer()
         )
         let primaryProfile = try await profile(for: primary)
         let secondaryProfile = try await profile(for: secondary)

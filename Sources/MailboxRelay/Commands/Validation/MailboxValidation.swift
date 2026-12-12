@@ -80,13 +80,18 @@ struct MailboxValidation {
 
         // Take one exact-header inventory per mailbox, including Spam and Trash.
         // Reuse the Secondary snapshot for the samples and the mismatch preview.
-        let secondaryInventory = try await mailboxes.secondary.mailboxInventory()
+        let inventories = try await mapGmailReads([mailboxes.primary, mailboxes.secondary]) { client in
+            let profile = client.role == .primary ? mailboxes.primaryProfile : mailboxes.secondaryProfile
+            let progress = ValidationProgress(role: client.role, total: profile.messagesTotal)
+            return try await progress.scan(client, interval: configuration.fixture == nil ? .seconds(30) : .seconds(1))
+        }
+        try Task.checkCancellation()
+        let (inventory, secondaryInventory) = (inventories[0], inventories[1])
         let secondaryByIdentity = secondaryInventory.reduce(into: [String: [GmailMessageMetadata]]()) { index, message in
             if case .valid(let identity) = message.identityHeader {
                 index[identity.value, default: []].append(message)
             }
         }
-        let inventory = try await mailboxes.primary.mailboxInventory()
         let index = try PrimaryIdentityIndex(inventory: inventory)
         let inventoryByID = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0) })
         var matches: [String: Match] = [:]

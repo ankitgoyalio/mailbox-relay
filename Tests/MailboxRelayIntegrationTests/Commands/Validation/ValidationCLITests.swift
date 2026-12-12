@@ -44,6 +44,75 @@ func writeValidationPlan(to file: URL, start: String, identities: [String: Strin
 extension CLIIntegrationTests {
     struct ValidationCLITests {
         @Test
+        func scansBothMailboxesConcurrently() throws {
+            let primary = TestSignal()
+            let secondary = TestSignal()
+            let result = try validate([event(101, "labelsRemoved"), event(108, "labelsAdded")]) { request in
+                guard request.path == messagesPath else { return nil }
+                let isPrimary = request.token == primaryToken
+                (isPrimary ? primary : secondary).signal()
+                return (isPrimary ? secondary : primary).wait(2) ? nil : GmailResponse(400)
+            }
+            try #expect(ValidationReport.decode(result.successful()).passed)
+        }
+
+        #if DEBUG && !MBRELAY_CONFIGURED
+        @Test
+        func secondaryFailureCancelsPrimaryBackoffWithoutWaitingForRetry() throws {
+            let throttled = TestSignal()
+            let start = ContinuousClock.now
+            let result = try validate([], refresh: true) { request in
+                if request.path == messagesPath {
+                    if request.token == primaryToken {
+                        throttled.signal()
+                        return GmailResponse(429, headers: ["Retry-After": "4"])
+                    }
+                    guard throttled.wait(2) else { return GmailResponse(400) }
+                    // Let the Primary response reach its pacer before Secondary requests metadata.
+                    Thread.sleep(forTimeInterval: 0.25)
+                }
+                if request.path.hasPrefix(messagesPath + "/"), request.token == secondaryToken {
+                    return GmailResponse(400)
+                }
+                return nil
+            }
+            #expect(ContinuousClock.now - start < .seconds(3))
+            #expect(result.status != 0)
+            #expect(result.stdout.isEmpty)
+            #expect(result.stderr.contains("Secondary mailbox Gmail request returned HTTP 400"))
+        }
+        #endif
+
+        @Test
+        func estimatesRemainingTimeOnlyForKnownTotalsWhileWaitingForAnotherPage() throws {
+            let result = try validate([event(101, "labelsRemoved"), event(108, "labelsAdded")]) { request in
+                if request.path == profilePath, request.token == primaryToken {
+                    return GmailResponse(200, ["emailAddress": primaryEmail, "historyId": "100", "messagesTotal": 3])
+                }
+                guard request.path == messagesPath else { return nil }
+                let role = request.token == primaryToken ? "primary" : "secondary"
+                if request.query["pageToken"] == nil {
+                    return GmailResponse(200, ["messages": [["id": role + "-forwarded"]], "nextPageToken": "more"])
+                }
+                Thread.sleep(forTimeInterval: 1.4)
+                return GmailResponse(200, ["messages": [
+                    ["id": role + "-directWithoutFilter"], ["id": role + "-directWithFilter"]
+                ]])
+            }
+            try #expect(ValidationReport.decode(result.successful()).passed)
+            #expect(result.stderr.range(
+                of: #"Primary mailbox: 1/3 indexed, 0 reused, [0-9.]+ msg/s, 2 remaining, ETA ~[0-9]+s"#,
+                options: .regularExpression
+            ) != nil)
+            #expect(result.stderr.contains("Secondary mailbox: 1/? indexed"))
+            #expect(result.stderr.contains("remaining unknown, ETA unknown"))
+            #expect(result.stderr.contains("Primary mailbox: 3/3 indexed"))
+            #expect(result.stderr.contains("Secondary mailbox: 3/? indexed"))
+            #expect(!result.stderr.contains("example.test"))
+            #expect(!result.stderr.contains("forwarded"))
+        }
+
+        @Test
         func reportsRedactedCountsAndBothHistoryTransitions() throws {
             let result = try validate([event(101, "labelsRemoved"), event(108, "labelsAdded")])
             let report = try ValidationReport.decode(result.successful())
@@ -134,7 +203,9 @@ extension CLIIntegrationTests {
         private func validate(
             _ history: [JSONObject],
             ambiguous: Bool = false,
-            thirdMatch: String = "<direct-with-filter@example.test>"
+            thirdMatch: String = "<direct-with-filter@example.test>",
+            refresh: Bool = false,
+            intercept: @escaping (GmailRequest) -> GmailResponse? = { _ in nil }
         ) throws -> CLIResult {
             let identities = [
                 "forwarded": "forwarded",
@@ -161,18 +232,24 @@ extension CLIIntegrationTests {
                 secondaryPages: [secondary.map(\.id)]
             )
             let server = try FakeGmail { request in
+                #if DEBUG && !MBRELAY_CONFIGURED
+                if refresh, request.path == "/token" { return refreshResponse(request) { _ in nil } }
+                #endif
+                if let response = intercept(request) { return response }
                 if request.method == "GET", request.path == historyPath {
                     #expect(request.query["startHistoryId"] == ["100"])
                     return GmailResponse(200, ["history": history, "historyId": "108"])
                 }
                 return mailboxes.response(to: request)
             }
-            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            var configuration = RelayConfiguration(server.baseURL)
+            if refresh { configuration.fixture?["refresh"] = true }
+            let relay = try RelayCLI(configuration)
             let samples = relay.scratch.file("samples.json")
             try writeValidationPlan(to: samples, start: "100", identities: identities)
             let result = try relay.run("validate-mailboxes", samples.path)
             try #expect(relay.scratch.contents() == ["relay.json", "samples.json"])
-            #expect(server.requests.allSatisfy { $0.method == "GET" && $0.body.isEmpty && $0.query["q"] == nil })
+            #expect(server.requests.filter { $0.path != "/token" }.allSatisfy { $0.method == "GET" && $0.body.isEmpty && $0.query["q"] == nil })
             return result
         }
 
