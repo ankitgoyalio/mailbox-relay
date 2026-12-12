@@ -73,7 +73,7 @@ enum KeychainTool {
             throw error
         }
         print(loginExecutable == nil ? "Enrolled both grants in the System Keychain."
-              : "Enrolled both grants in the login Keychain.")
+            : "Enrolled both grants in the login Keychain.")
     }
 
     private static func enroll(

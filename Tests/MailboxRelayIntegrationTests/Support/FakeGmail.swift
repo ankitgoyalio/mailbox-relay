@@ -115,7 +115,7 @@ final class FakeGmail: @unchecked Sendable {
 
     private static func parse(_ buffer: Data) -> GmailRequest? {
         guard let end = buffer.range(of: Data("\r\n\r\n".utf8)),
-            let header = String(data: buffer[..<end.lowerBound], encoding: .utf8)
+              let header = String(data: buffer[..<end.lowerBound], encoding: .utf8)
         else { return nil }
         let lines = header.components(separatedBy: "\r\n")
         let start = lines[0].split(separator: " ")

@@ -101,7 +101,7 @@ class Mailboxes {
 
         if request.path.hasPrefix(messagesPath + "/") {
             guard query["format"] == ["METADATA"], query["metadataHeaders"] == ["Message-ID"],
-                query["fields"] == ["id,labelIds,payload(headers(name,value))"]
+                  query["fields"] == ["id,labelIds,payload(headers(name,value))"]
             else {
                 return GmailResponse(400)
             }
@@ -167,7 +167,7 @@ class ApplyMailbox: HistoryMailbox {
     override func respond(_ request: GmailRequest) -> GmailResponse {
         if request.method == "POST" {
             guard request.token == secondaryToken, request.path.hasPrefix(messagesPath + "/"),
-                request.path.hasSuffix("/modify")
+                  request.path.hasSuffix("/modify")
             else { return GmailResponse(403) }
             let id = String(request.path.dropFirst(messagesPath.count + 1).dropLast("/modify".count))
             guard var item = secondary[id] else { return GmailResponse(404) }
@@ -183,7 +183,7 @@ class ApplyMailbox: HistoryMailbox {
         }
         let response = super.respond(request)
         if request.path == historyPath, response.status == 200, let id = response.body["historyId"] as? String,
-            let current = Int(currentHistoryID), let received = Int(id)
+           let current = Int(currentHistoryID), let received = Int(id)
         {
             currentHistoryID = String(max(current, received))
         }

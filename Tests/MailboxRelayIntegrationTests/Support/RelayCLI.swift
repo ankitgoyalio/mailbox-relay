@@ -127,7 +127,7 @@ final class RelayProcess {
         }
         let status =
             process.terminationReason == .uncaughtSignal
-            ? -process.terminationStatus : process.terminationStatus
+                ? -process.terminationStatus : process.terminationStatus
         return try CLIResult(status: status, stdout: readOutput("stdout"), stderr: readOutput("stderr"))
     }
 

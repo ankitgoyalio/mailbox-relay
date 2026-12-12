@@ -15,12 +15,12 @@ struct PrimaryIdentityIndex {
 
     func create() throws {
         try database.execute("""
-            CREATE TABLE primary_identities (
-                gmail_id TEXT PRIMARY KEY,
-                message_id TEXT
-            ) WITHOUT ROWID;
-            CREATE INDEX primary_message_id ON primary_identities (message_id);
-            """)
+        CREATE TABLE primary_identities (
+            gmail_id TEXT PRIMARY KEY,
+            message_id TEXT
+        ) WITHOUT ROWID;
+        CREATE INDEX primary_message_id ON primary_identities (message_id);
+        """)
     }
 
     func replace(with inventory: [GmailMessageMetadata]) throws {
@@ -33,9 +33,9 @@ struct PrimaryIdentityIndex {
     func upsert(_ message: GmailMessageMetadata) throws {
         let identity: String? = if case .valid(let parsed) = message.identityHeader { parsed.value } else { nil }
         try database.run("""
-            INSERT INTO primary_identities (gmail_id, message_id) VALUES (?, ?)
-            ON CONFLICT (gmail_id) DO UPDATE SET message_id = excluded.message_id
-            """, [message.id, identity])
+        INSERT INTO primary_identities (gmail_id, message_id) VALUES (?, ?)
+        ON CONFLICT (gmail_id) DO UPDATE SET message_id = excluded.message_id
+        """, [message.id, identity])
     }
 
     func remove(gmailID: String) throws {

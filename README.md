@@ -15,3 +15,17 @@ the service and save its Gmail grants in the System Keychain.
 
 See the [deployment and validation guide](docs/deployment-validation.md) for
 grant enrollment, installation, and live validation.
+
+## Formatting
+
+Use [SwiftFormat 0.64.8](https://github.com/nicklockwood/SwiftFormat/releases/tag/0.64.8)
+to match the pull request check. Run these commands from the repository root
+with `swiftformat` on your PATH.
+
+```sh
+# Apply formatting
+swiftformat Package.swift Sources Tests Deployment
+
+# Check formatting
+swiftformat --lint Package.swift Sources Tests Deployment
+```

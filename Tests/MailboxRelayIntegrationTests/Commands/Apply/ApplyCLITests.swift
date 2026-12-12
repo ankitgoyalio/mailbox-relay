@@ -243,7 +243,7 @@ extension CLIIntegrationTests {
                         [
                             "id": "105",
                             "labelsRemoved": ["p-existing", "p-unread", "p-unusable", "p-spam", "p-trash-pair"].map
-                            { item in label(item, "UNREAD") },
+                                { item in label(item, "UNREAD") },
                         ]
                     ],
                 ]

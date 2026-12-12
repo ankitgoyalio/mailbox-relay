@@ -1,13 +1,13 @@
 import Foundation
 
 let usage = """
-    Usage: mailbox-relay setup
-           mailbox-relay enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON [--callback-port PORT]
-           mailbox-relay --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
-           mailbox-relay --config PATH validate-mailboxes PLAN
-           mailbox-relay --config PATH activate --approve [--fixture-evidence REPORT]
-           mailbox-relay --config PATH recover --approve
-    """
+Usage: mailbox-relay setup
+       mailbox-relay enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON [--callback-port PORT]
+       mailbox-relay --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
+       mailbox-relay --config PATH validate-mailboxes PLAN
+       mailbox-relay --config PATH activate --approve [--fixture-evidence REPORT]
+       mailbox-relay --config PATH recover --approve
+"""
 
 private enum CLICommand: String {
     case verifyAuth = "verify-auth"
