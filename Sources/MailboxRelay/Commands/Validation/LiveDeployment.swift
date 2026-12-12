@@ -60,7 +60,7 @@ enum LoginDeployment {
     static let home = FileManager.default.homeDirectoryForCurrentUser
     static let directory = home.appendingPathComponent("Library/Application Support/MailboxRelay").path
     static let configPath = directory + "/relay.json"
-    static let jobPath = home.appendingPathComponent("Library/LaunchAgents/sh.brew.mailbox-relay.plist").path
+    static let jobPath = home.appendingPathComponent("Library/LaunchAgents/sh.brew.mbrelay.plist").path
 
     static func requireDesktopUser() throws {
         var limits = rlimit(rlim_cur: 0, rlim_max: 0)

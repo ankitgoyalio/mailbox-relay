@@ -33,7 +33,7 @@ enum KeychainTool {
             exit(1)
         } catch {
             let message = error as? Failure == .usage
-                ? "Use mailbox-relay enroll-login as the signed-in desktop user."
+                ? "Use mbrelay enroll-login as the signed-in desktop user."
                 : "Could not enroll the login Keychain credentials."
             FileHandle.standardError.write(Data("\(message)\n".utf8))
             exit(1)

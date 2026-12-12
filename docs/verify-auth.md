@@ -8,13 +8,13 @@ It uses two profile reads and reports both verified roles. Fixture runs also sho
 
 ```sh
 swift build
-.build/debug/mailbox-relay --config /path/to/relay.json verify-auth
+.build/debug/mbrelay --config /path/to/relay.json verify-auth
 ```
 
 ## Preview read-status mismatches
 
 ```sh
-.build/debug/mailbox-relay --config /path/to/relay.json preview
+.build/debug/mbrelay --config /path/to/relay.json preview
 ```
 
 The preview verifies both grants, inventories Primary mailbox metadata in a
@@ -31,8 +31,8 @@ forms as unusable and leaves the relay queue untouched.
 ## Poll Primary mailbox history
 
 ```sh
-.build/debug/mailbox-relay --config /path/to/relay.json poll
-.build/debug/mailbox-relay --config /path/to/relay.json status
+.build/debug/mbrelay --config /path/to/relay.json poll
+.build/debug/mbrelay --config /path/to/relay.json status
 ```
 
 The first poll captures a fresh checkpoint before inventorying the Primary
@@ -44,7 +44,7 @@ For live commands use the installed Homebrew executable and login Keychain
 grants as the signed-in desktop account. Run `poll` only before activation.
 
 ```fish
-mailbox-relay --config "$HOME/Library/Application Support/MailboxRelay/relay.json" poll
+mbrelay --config "$HOME/Library/Application Support/MailboxRelay/relay.json" poll
 ```
 
 [First activation](deployment-validation.md#approve-live-sync) establishes a fresh
@@ -100,9 +100,9 @@ with an explicit port and refuses HTTP redirects. Exercise the scheduled
 activation path with a passing report from the same fixture, grants and mailbox pair.
 
 ```sh
-.build/debug/mailbox-relay --config relay.json validate-mailboxes plan.json > mailboxes.json
-.build/debug/mailbox-relay --config relay.json activate --approve --fixture-evidence mailboxes.json
-.build/debug/mailbox-relay --config relay.json sync
+.build/debug/mbrelay --config relay.json validate-mailboxes plan.json > mailboxes.json
+.build/debug/mbrelay --config relay.json activate --approve --fixture-evidence mailboxes.json
+.build/debug/mbrelay --config relay.json sync
 ```
 
 For live OAuth, Keychain enrollment and LaunchAgent checks, follow the
