@@ -64,7 +64,7 @@ tap=local/mbrelay-candidate
 formula="$tap/$name"
 label="sh.brew.$name"
 domain="gui/$(id -u)"
-config="$HOME/Library/Application Support/MailboxRelay$suffix/relay.json"
+config="$HOME/Library/Application Support/MailboxRelay${suffix:--production}/relay.json"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 [[ ! -e $config && ! -L $config && ! -e $plist && ! -L $plist ]] || exit 1
 launchctl print "$domain" >/dev/null

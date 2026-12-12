@@ -5,10 +5,10 @@ import Testing
 
 #if DEBUG && !MBRELAY_CONFIGURED
 #if MBRELAY_PRODUCTION
-private let selectedDirectory = "MailboxRelay", otherEnvironment = "MailboxRelay-dev"
+private let selectedDirectory = "MailboxRelay-production", otherEnvironment = "MailboxRelay-dev"
 private let logsName = "Logs-production", formula = "mbrelay"
 #else
-private let selectedDirectory = "MailboxRelay-dev", otherEnvironment = "MailboxRelay"
+private let selectedDirectory = "MailboxRelay-dev", otherEnvironment = "MailboxRelay-production"
 private let logsName = "Logs-development", formula = "mbrelay-dev"
 #endif
 
@@ -42,6 +42,11 @@ extension CLIIntegrationTests {
             for name in ["validation.2026-10-10.err", "validation.2026-11-01.jsonl", "validation.mine.err"] {
                 try Data().write(to: logs.appendingPathComponent(name))
             }
+            let legacy = installation.root.file("MailboxRelay")
+            try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+            let legacyConfig = legacy.appendingPathComponent("relay.json")
+            try Data("preserve".utf8).write(to: legacyConfig)
             try Data().write(to: installation.root.file(otherEnvironment))
             let result = try installation.start().wait()
             #expect(server.requests == [
@@ -53,7 +58,8 @@ extension CLIIntegrationTests {
             #expect(result.stderr.contains("https://myaccount.google.com/connections"))
             #expect(result.stdout.contains("Local uninstall complete"))
             try #expect(String(contentsOf: installation.root.file("calls"), encoding: .utf8) == "services stop \(formula)\nuninstall --formula \(formula)\n")
-            try #expect(installation.root.contents() == ["MailboxRelay", "MailboxRelay-dev", "brew", "calls"])
+            try #expect(installation.root.contents() == ["MailboxRelay", "MailboxRelay-dev", "MailboxRelay-production", "brew", "calls"])
+            try #expect(String(contentsOf: legacyConfig, encoding: .utf8) == "preserve")
             try #expect(FileManager.default.contentsOfDirectory(atPath: installation.directory.path).sorted() == [logsName, "notes"])
             try #expect(FileManager.default.contentsOfDirectory(atPath: logs.path) == ["validation.mine.err"])
         }
@@ -94,6 +100,20 @@ extension CLIIntegrationTests {
                 #expect(result.stderr.contains("https://myaccount.google.com/connections"))
                 #expect(!(result.stdout + result.stderr).contains(primaryToken))
             }
+        }
+
+        @Test
+        func foreignConfigurationPreventsAllRemoval() throws {
+            let server = try FakeGmail { _ in GmailResponse(200) }
+            let installation = try Installation(origin: server.baseURL)
+            var foreign = RelayConfiguration(server.baseURL)
+            foreign.environment = formula == "mbrelay" ? "development" : "production"
+            try foreign.write(to: installation.file("relay.json"))
+            try #expect(installation.start().wait().status != 0)
+            #expect(server.requests.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: installation.root.file("calls").path))
+            #expect(FileManager.default.fileExists(atPath: installation.file("relay.json").path))
+            #expect(FileManager.default.fileExists(atPath: installation.root.file("grants.json").path))
         }
 
         @Test

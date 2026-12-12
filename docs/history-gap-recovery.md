@@ -19,7 +19,7 @@ mbrelay --config relay.json recover --approve
 For Homebrew, review the live report as the signed-in desktop account.
 
 ```fish
-set relay_dir "$HOME/Library/Application Support/MailboxRelay"
+set relay_dir "$HOME/Library/Application Support/MailboxRelay-production"
 mbrelay --config "$relay_dir/relay.json" recovery-report
 shasum -a 256 "$relay_dir/relay.json"
 ```

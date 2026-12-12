@@ -18,8 +18,8 @@ to check the installed build before enrollment or approval.
 | --- | --- | --- |
 | Homebrew formula and command | `mbrelay-dev` | `mbrelay` |
 | LaunchAgent | `sh.brew.mbrelay-dev` | `sh.brew.mbrelay` |
-| Application Support directory | `MailboxRelay-dev` | `MailboxRelay` |
-| Login Keychain service | `io.ankitgoyal.mailbox-relay.oauth.login-dev` | `io.ankitgoyal.mailbox-relay.oauth.login` |
+| Application Support directory | `MailboxRelay-dev` | `MailboxRelay-production` |
+| Login Keychain service | `io.ankitgoyal.mailbox-relay.oauth.login-dev` | `io.ankitgoyal.mailbox-relay.oauth.login-production` |
 | Relay signing identifier | `io.ankitgoyal.mbrelay-dev` | `io.ankitgoyal.mbrelay` |
 
 Each directory holds its own configuration, SQLite database, lock, logs and
@@ -81,7 +81,7 @@ set config "$relay_dir/relay.json"
 brew services info "$relay"
 ```
 
-For production, select `production`, `mbrelay` and `MailboxRelay` together.
+For production, select `production`, `mbrelay` and `MailboxRelay-production` together.
 Use the same Fish session for the commands below. Keep the directory private
 (mode 0700) and its configuration, plans and approvals private (mode 0600).
 Keep the SQLite database and lock file in place during upgrades.

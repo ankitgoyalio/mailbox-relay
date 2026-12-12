@@ -20,7 +20,7 @@ esac
 binaries=$2
 source_config=$3
 deployment=$(cd "$(dirname "$0")" && pwd)
-directory="$HOME/Library/Application Support/MailboxRelay$suffix"
+directory="$HOME/Library/Application Support/MailboxRelay${suffix:--production}"
 name="mbrelay$suffix"
 tap="local/$name-login"
 formula="$tap/$name"
@@ -46,7 +46,7 @@ from pathlib import Path
 
 target = Path(sys.argv[2])
 environment = sys.argv[3]
-other = target.parent.parent / ("MailboxRelay" if environment == "development" else "MailboxRelay-dev")
+other = target.parent.parent / ("MailboxRelay-production" if environment == "development" else "MailboxRelay-dev")
 if other.resolve() in Path(sys.argv[1]).resolve().parents:
     sys.exit("Choose a configuration outside the other relay installation.")
 with open(sys.argv[1]) as source:
@@ -88,6 +88,7 @@ if [[ ! -e "$formula_path" && ! -L "$formula_path" ]]; then
         -e "s|__MAILBOX_RELAY_VERSION__|$version|" \
         -e "s|__MAILBOX_RELAY_SHA256__|$digest|" \
         -e "s|__CLASS__|$class|" \
+        -e "s|__RESOURCE_SUFFIX__|${suffix:--production}|g" \
         -e "s|__SUFFIX__|$suffix|g" \
         -e "s|__ENVIRONMENT__|$environment|g" \
         "$deployment/mbrelay.rb.in" > "$formula_path"

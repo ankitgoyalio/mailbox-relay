@@ -68,6 +68,7 @@ def formula(args):
     template = (DEPLOYMENT / "mbrelay.rb.in").read_text()
     for key, value in {
         "CLASS": "MbrelayDev" if development else "Mbrelay",
+        "RESOURCE_SUFFIX": "-dev" if development else "-production",
         "SUFFIX": "-dev" if development else "",
         "ENVIRONMENT": environment,
         "MAILBOX_RELAY_VERSION": record["version"],

@@ -18,49 +18,8 @@ enum Uninstall {
             print("Canceled.")
             return
         }
-        let directory: URL
-        let brew: URL
-        if let fixtureRoot {
-            guard let resolved = realpath(fixtureRoot.path, nil) else { throw unsafe }
-            defer { free(resolved) }
-            let root = URL(fileURLWithPath: String(cString: resolved))
-            guard root.deletingLastPathComponent().resolvingSymlinksInPath().path == FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path,
-                  UUID(uuidString: root.lastPathComponent) != nil else { throw unsafe }
-            directory = root.appendingPathComponent("MailboxRelay" + RelayBuild.suffix)
-            brew = root.appendingPathComponent("brew")
-            var info = stat()
-            guard lstat(brew.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-                  info.st_nlink == 1, info.st_uid == getuid() else { throw unsafe }
-        } else {
-            try LoginDeployment.requireDesktopUser()
-            try LoginDeployment.verifyInstallation()
-            directory = URL(fileURLWithPath: LoginDeployment.directory)
-            guard let relay = Bundle.main.executableURL?.resolvingSymlinksInPath() else { throw unsafe }
-            let rack = relay.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            let cellar = rack.deletingLastPathComponent()
-            guard rack.lastPathComponent == RelayBuild.command, cellar.lastPathComponent == "Cellar" else {
-                throw RelayFailure("Run uninstall from the installed Homebrew command.")
-            }
-            brew = cellar.deletingLastPathComponent().appendingPathComponent("bin/brew")
-        }
-        func homebrew(_ arguments: [String]) throws {
-            let task = Process()
-            task.executableURL = brew
-            let command = arguments + [RelayBuild.command]
-            task.arguments = command
-            task.currentDirectoryURL = fixtureRoot ?? LoginDeployment.home
-            task.standardInput = FileHandle.nullDevice
-            task.standardOutput = FileHandle.nullDevice
-            task.standardError = FileHandle.nullDevice
-            task.environment = ProcessInfo.processInfo.environment.merging([
-                "HOMEBREW_NO_AUTOREMOVE": "1", "HOMEBREW_NO_AUTO_UPDATE": "1"
-            ]) { _, new in new }
-            let failure = RelayFailure("Homebrew could not complete \(command.joined(separator: " ")). Retry uninstall.")
-            do { try task.run() } catch { throw failure }
-            task.waitUntilExit()
-            guard task.terminationStatus == 0 else { throw failure }
-        }
-
+        let installation = try LoginDeployment.Homebrew(fixtureRoot: fixtureRoot)
+        let directory = installation.directory
         let lockName = "relay.json.sqlite3.lock"
         let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard fd >= 0 || errno == ENOENT else { throw unsafe }
@@ -73,8 +32,13 @@ enum Uninstall {
             lock = openat(fd, lockName, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
             guard lock >= 0 else { throw unsafe }
             try RelayState.acquireLock(lock)
+            if fstatat(fd, "relay.json", &info, AT_SYMLINK_NOFOLLOW) == 0 {
+                guard info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_nlink == 1 else { throw unsafe }
+                let configuration = try RelayConfiguration.load(from: directory.appendingPathComponent("relay.json").path)
+                guard (configuration.fixture != nil) == (fixtureRoot != nil) else { throw unsafe }
+            } else if errno != ENOENT { throw unsafe }
         }
-        try stopService(fixtureRoot: fixtureRoot, homebrew: homebrew)
+        try stopService(installation)
         let removedCredentials = try await removeCredentials(fixtureRoot: fixtureRoot)
         if fd >= 0 { try removeFiles(directory, fd: fd) }
         guard removedCredentials else { throw RelayFailure("Unlock the login Keychain and retry uninstall.") }
@@ -82,27 +46,18 @@ enum Uninstall {
             guard unlinkat(fd, lockName, 0) == 0 else { throw unsafe }
             rmdir(directory.path)
         }
-        try homebrew(["uninstall", "--formula"])
+        try installation.run(["uninstall", "--formula"])
         print("Local uninstall complete.")
     }
 
-    private static func stopService(fixtureRoot: URL?, homebrew: ([String]) throws -> Void) throws {
-        let job = fixtureRoot?.appendingPathComponent(LoginDeployment.label + ".plist").path ?? LoginDeployment.jobPath
+    private static func stopService(_ installation: LoginDeployment.Homebrew) throws {
+        let job = installation.job
         var jobInfo = stat()
-        if lstat(job, &jobInfo) == 0 {
-            guard jobInfo.st_mode & S_IFMT == S_IFREG, jobInfo.st_uid == getuid(), jobInfo.st_nlink == 1 else { throw unsafe }
-            if fixtureRoot == nil {
-                let data = try Data(contentsOf: URL(fileURLWithPath: job))
-                guard let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
-                      plist["Label"] as? String == LoginDeployment.label,
-                      let arguments = plist["ProgramArguments"] as? [String],
-                      Array(arguments.dropFirst()) == ["--config", LoginDeployment.configPath, "sync"] else { throw unsafe }
-            }
-        } else if errno != ENOENT { throw unsafe }
-        try homebrew(["services", "stop"])
+        if try installation.jobExists() { try installation.verifyJob() }
+        try installation.run(["services", "stop"])
         let stillRegistered = RelayFailure("The relay service is still registered. Stop it and retry uninstall.")
         guard lstat(job, &jobInfo) != 0, errno == ENOENT else { throw stillRegistered }
-        if fixtureRoot == nil {
+        if installation.fixtureRoot == nil {
             let check = Process()
             check.executableURL = URL(fileURLWithPath: "/bin/launchctl")
             check.arguments = ["print", "gui/\(getuid())/\(LoginDeployment.label)"]

@@ -60,14 +60,14 @@ extension DeploymentStamp {
 enum LoginDeployment {
     static let home = FileManager.default.homeDirectoryForCurrentUser
     static let baseDirectory = home.appendingPathComponent("Library/Application Support/MailboxRelay").path
-    static let directory = baseDirectory + RelayBuild.suffix
+    static let directory = baseDirectory + RelayBuild.resourceSuffix
     static let configPath = directory + "/relay.json"
     static let label = "sh.brew.mbrelay" + RelayBuild.suffix
     static let jobPath = home.appendingPathComponent("Library/LaunchAgents/\(label).plist").path
 
     static func isInstalledPath(_ url: URL) -> Bool {
         let path = url.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
-        return [baseDirectory, baseDirectory + "-dev"].contains { directory in
+        return [baseDirectory, baseDirectory + "-dev", baseDirectory + "-production"].contains { directory in
             path == directory.lowercased() || path.hasPrefix(directory.lowercased() + "/")
         }
     }
@@ -103,17 +103,24 @@ enum LoginDeployment {
         guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath().path,
               let data = try? readPrivateFile(configPath),
               sha256(data) == configuration.sourceFingerprint,
-              let job = try? readOwnedFile(jobPath, forbiddenMode: S_IWGRP | S_IWOTH),
+              let job = try? verifiedJob(at: jobPath, executable: executable, configuration: configPath) else {
+            throw RelayFailure("Could not verify the login relay configuration and Homebrew LaunchAgent.")
+        }
+        return try DeploymentStamp.capture(executable: executable, configuration: data, job: job)
+    }
+
+    private static func verifiedJob(at path: String, executable: String, configuration: String) throws -> Data {
+        guard let job = try? readOwnedFile(path, forbiddenMode: S_IWGRP | S_IWOTH),
               let plist = try? PropertyListSerialization.propertyList(from: job, options: [], format: nil),
               let jobInfo = plist as? [String: Any], jobInfo["Label"] as? String == label,
               jobInfo["StandardOutPath"] == nil,
               jobInfo["StandardErrorPath"] == nil,
               let arguments = jobInfo["ProgramArguments"] as? [String],
-              let program = arguments.first, Array(arguments.dropFirst()) == ["--config", configPath, "sync"],
+              let program = arguments.first, Array(arguments.dropFirst()) == ["--config", configuration, "sync"],
               URL(fileURLWithPath: program).resolvingSymlinksInPath().path == executable else {
-            throw RelayFailure("Could not verify the login relay configuration and Homebrew LaunchAgent.")
+            throw RelayFailure("Could not verify the Homebrew LaunchAgent.")
         }
-        return try DeploymentStamp.capture(executable: executable, configuration: data, job: job)
+        return job
     }
 
     static func readPrivateFile(_ path: String) throws -> Data {
@@ -126,7 +133,7 @@ enum LoginDeployment {
     }
 
     private static func readOwnedFile(_ path: String, forbiddenMode: mode_t) throws -> Data {
-        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        let descriptor = open(path, O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
         guard descriptor >= 0 else { throw RelayFailure("Could not open a login relay deployment file.") }
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         var info = stat()
@@ -136,5 +143,80 @@ enum LoginDeployment {
             throw RelayFailure("A login relay deployment file has unsafe permissions.")
         }
         return data
+    }
+}
+
+extension LoginDeployment {
+    struct Homebrew {
+        private let unsafe = RelayFailure("Unsafe Homebrew installation path.")
+        let directory: URL
+        let brew: URL
+        let fixtureRoot: URL?
+        let relay: URL
+
+        init(fixtureRoot: URL? = nil) throws {
+            self.fixtureRoot = fixtureRoot
+            if let fixtureRoot {
+                guard let resolved = realpath(fixtureRoot.path, nil) else { throw unsafe }
+                defer { free(resolved) }
+                let root = URL(fileURLWithPath: String(cString: resolved))
+                guard root.deletingLastPathComponent().resolvingSymlinksInPath().path == FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path,
+                      UUID(uuidString: root.lastPathComponent) != nil else { throw unsafe }
+                directory = root.appendingPathComponent("MailboxRelay" + RelayBuild.resourceSuffix)
+                relay = root.appendingPathComponent("mbrelay")
+                brew = root.appendingPathComponent("brew")
+                var info = stat()
+                guard lstat(brew.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                      info.st_nlink == 1, info.st_uid == getuid() else { throw unsafe }
+            } else {
+                try LoginDeployment.requireDesktopUser()
+                try LoginDeployment.verifyInstallation()
+                directory = URL(fileURLWithPath: LoginDeployment.directory)
+                guard let relay = Bundle.main.executableURL?.resolvingSymlinksInPath() else { throw unsafe }
+                self.relay = relay
+                let rack = relay.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                let cellar = rack.deletingLastPathComponent()
+                guard relay.deletingLastPathComponent().lastPathComponent == "libexec",
+                      rack.lastPathComponent == RelayBuild.command, cellar.lastPathComponent == "Cellar" else {
+                    throw RelayFailure("Run this command from the installed Homebrew command.")
+                }
+                brew = cellar.deletingLastPathComponent().appendingPathComponent("bin/brew")
+            }
+        }
+
+        func run(_ arguments: [String]) throws {
+            let task = Process()
+            task.executableURL = brew
+            let command = arguments + [RelayBuild.command]
+            task.arguments = command
+            task.currentDirectoryURL = fixtureRoot ?? LoginDeployment.home
+            task.standardInput = FileHandle.nullDevice
+            task.standardOutput = FileHandle.nullDevice
+            task.standardError = FileHandle.nullDevice
+            task.environment = ProcessInfo.processInfo.environment.merging([
+                "HOMEBREW_NO_ANALYTICS": "1", "HOMEBREW_NO_AUTOREMOVE": "1", "HOMEBREW_NO_AUTO_UPDATE": "1"
+            ]) { _, new in new }
+            let retry = arguments.last == "start" ? "setup" : "uninstall"
+            let failure = RelayFailure("Homebrew could not complete \(command.joined(separator: " ")). Retry \(retry).")
+            do { try task.run() } catch { throw failure }
+            task.waitUntilExit()
+            guard task.terminationStatus == 0 else { throw failure }
+        }
+
+        var job: String {
+            fixtureRoot?.resolvingSymlinksInPath().appendingPathComponent(LoginDeployment.label + ".plist").path ?? LoginDeployment.jobPath
+        }
+
+        func jobExists() throws -> Bool {
+            var info = stat()
+            if lstat(job, &info) == 0 { return true }
+            guard errno == ENOENT else { throw unsafe }
+            return false
+        }
+
+        func verifyJob() throws {
+            _ = try LoginDeployment.verifiedJob(at: job, executable: relay.path,
+                                                configuration: directory.appendingPathComponent("relay.json").path)
+        }
     }
 }

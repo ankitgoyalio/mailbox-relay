@@ -15,7 +15,7 @@ class __CLASS__ < Formula
 
   service do
     name macos: "sh.brew.mbrelay__SUFFIX__"
-    directory = Pathname(Dir.home)/"Library/Application Support/MailboxRelay__SUFFIX__"
+    directory = Pathname(Dir.home)/"Library/Application Support/MailboxRelay__RESOURCE_SUFFIX__"
     run [opt_libexec/"mbrelay", "--config", directory/"relay.json", "sync"]
     run_type :interval
     interval 60

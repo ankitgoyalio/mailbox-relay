@@ -44,7 +44,7 @@ For live commands use the installed Homebrew executable and login Keychain
 grants as the signed-in desktop account. Run `poll` only before activation.
 
 ```fish
-mbrelay --config "$HOME/Library/Application Support/MailboxRelay/relay.json" poll
+mbrelay --config "$HOME/Library/Application Support/MailboxRelay-production/relay.json" poll
 ```
 
 [First activation](deployment-validation.md#approve-live-sync) establishes a fresh

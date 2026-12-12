@@ -15,6 +15,7 @@ enum RelayBuild {
     static let suffix = "-dev"
     #endif
 
+    static let resourceSuffix = environment == "production" ? "-production" : "-dev"
     static let allowsTemporaryGrants = environment == "development"
     static let relayName = "mbrelay"
     static let command = relayName + suffix
@@ -59,7 +60,7 @@ enum RelayBuild {
 }
 
 enum LoginKeychain {
-    static let service = "io.ankitgoyal.mailbox-relay.oauth.login" + RelayBuild.suffix
+    static let service = "io.ankitgoyal.mailbox-relay.oauth.login" + RelayBuild.resourceSuffix
 
     struct Failure: Error {
         let status: OSStatus
