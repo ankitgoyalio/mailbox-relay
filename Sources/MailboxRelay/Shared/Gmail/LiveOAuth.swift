@@ -24,6 +24,7 @@ enum GoogleRequestFailure: LocalizedError {
         switch self {
             case .unreachable(let service, let role):
                 "Could not reach \(service) for the \(role.name). Check the connection and try again."
+
             case .refresh(let role, let code):
                 "Google OAuth refresh for the \(role.name) returned HTTP \(code)."
         }

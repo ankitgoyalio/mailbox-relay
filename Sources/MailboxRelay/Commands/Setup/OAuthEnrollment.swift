@@ -85,7 +85,9 @@ enum OAuthEnrollment {
             primary, secondary, configuration: configuration, callbackPort: callbackPort
         )
         let helper = relay.deletingLastPathComponent().appendingPathComponent(RelayBuild.helperName)
-        try saveGrants(grants, helper: helper, relay: relay)
+        try await RelayState.withEnrollment(configuration: configuration, configPath: path) {
+            try saveGrants(grants, helper: helper, relay: relay)
+        }
         _ = try await GmailAccess.verify(configuration: configuration)
         print("Both login Keychain grants verified.")
         print(nextSteps)
@@ -93,9 +95,9 @@ enum OAuthEnrollment {
 
     static let grantNotice = RelayBuild.allowsTemporaryGrants
         ? """
-        Warning: External Testing Gmail authorizations expire seven days after each account consents, even if Google omits the lifetime.
-        Testing grants cannot establish production durability. To approve temporary grants in development, set temporaryGrantsAccepted to true and durableGrantsVerified to false.
-        """
+            Warning: External Testing Gmail authorizations expire seven days after each account consents, even if Google omits the lifetime.
+            Testing grants cannot establish production durability. To approve temporary grants in development, set temporaryGrantsAccepted to true and durableGrantsVerified to false.
+            """
         : "Before approving sync, verify grant durability independently. A missing refresh token lifetime does not prove durability."
 
     private static let saveFailure = RelayFailure("Mailbox Relay could not save both grants. Writes remain paused.")
@@ -103,7 +105,7 @@ enum OAuthEnrollment {
 
     #if DEBUG && !MBRELAY_CONFIGURED
     // Never use installed clients, the login Keychain or a real browser in fixture mode.
-    static func runFixture(configuration: RelayConfiguration) async throws {
+    static func runFixture(configuration: RelayConfiguration, configPath: String) async throws {
         guard let fixture = configuration.fixture, configuration.runAtLogin != true else {
             throw RelayFailure("Setup with --config requires a loopback fixture.")
         }
@@ -116,9 +118,11 @@ enum OAuthEnrollment {
         request.httpMethod = "POST"
         request.httpBody = grants
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let (_, response) = try await session.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 204 else {
-            throw saveFailure
+        try await RelayState.withEnrollment(configuration: configuration, configPath: configPath) {
+            let (_, response) = try await session.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 204 else {
+                throw saveFailure
+            }
         }
         print(nextSteps)
     }

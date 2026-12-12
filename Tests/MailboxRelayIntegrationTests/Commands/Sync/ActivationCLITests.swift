@@ -174,6 +174,123 @@ extension CLIIntegrationTests {
         }
         #endif
 
+        @Test
+        func disconnectRevokesBothGrantsAndRetainsPendingWork() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail { request in
+                request.path == "/revoke" ? GmailResponse(200) : mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let original = try Data(contentsOf: relay.config)
+            let evidence = try mailboxEvidence(relay)
+            try relay.success("activate", "--approve", "--fixture-evidence", evidence.path)
+            mailbox.searches["existing@example.test"] = nil
+            mailbox.history[HistoryPage("100")] = GmailResponse(
+                200, ["historyId": "105", "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]]
+            )
+            try #require(relay.success("sync").contains("Pending updates: 1"))
+            server.clearRequests()
+            let result = try relay.run("disconnect")
+            let output = try result.successful()
+            #expect(result.stderr.contains("other installations"))
+            #expect(output.contains("Disconnected"))
+            #expect(server.requests == [
+                GmailRequest("POST", "/revoke", body: Data("token=primary-fixture-token".utf8)),
+                GmailRequest("POST", "/revoke", body: Data("token=secondary-fixture-token".utf8))
+            ])
+            try #expect(Data(contentsOf: relay.config) == original)
+            let status = try relay.success("status")
+            #expect(status.contains("Checkpoint: 105"))
+            #expect(status.contains("Pending updates: 1"))
+            #expect(status.contains("p-existing\tread"))
+        }
+
+        @Test
+        func disconnectRemainsEffectiveAcrossRepeatedCommands() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail { request in
+                request.path == "/revoke" ? GmailResponse(200) : mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let evidence = try mailboxEvidence(relay)
+            let activate = ["activate", "--approve", "--fixture-evidence", evidence.path]
+            try relay.success(activate)
+            try relay.success("disconnect")
+            server.clearRequests()
+            try relay.success("disconnect")
+            try relay.success("sync")
+            try #expect(relay.run(activate).status != 0)
+            try #expect(relay.run("apply").status != 0)
+            let status = try relay.success("status")
+            #expect(status.contains("Disconnected"))
+            #expect(status.contains("Checkpoint: 100"))
+            #expect(server.requests.isEmpty)
+        }
+
+        @Test
+        func disconnectReportsEachUnconfirmedRevocationEvenOnRepeat() throws {
+            for failed in [primaryToken, secondaryToken, "both"] {
+                let server = try FakeGmail { request in
+                    if failed == "both" || request.body == Data("token=\(failed)".utf8) {
+                        return GmailResponse(503, ["error": "private response"])
+                    }
+                    return GmailResponse(200)
+                }
+                let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+                for _ in 0..<2 {
+                    let result = try relay.run("disconnect")
+                    #expect(result.status != 0)
+                    #expect(result.stderr.contains("Primary mailbox") == (failed != secondaryToken))
+                    #expect(result.stderr.contains("Secondary mailbox") == (failed != primaryToken))
+                    #expect(result.stderr.contains("https://myaccount.google.com/connections"))
+                    for secret in [primaryToken, secondaryToken, "private response"] {
+                        #expect(!(result.stderr + result.stdout).contains(secret))
+                    }
+                    try relay.success("sync")
+                }
+                #expect(server.requests.map(\.path) == ["/revoke", "/revoke"])
+                try #expect(relay.success("status").contains("Disconnected"))
+            }
+        }
+
+        @Test
+        func disconnectWaitsForSyncAndPausesQueuedRunsBeforeRevocation() throws {
+            let mailbox = ActivationMailbox()
+            let syncing = TestSignal(), finishSync = TestSignal()
+            let revoking = TestSignal(), finishRevoke = TestSignal()
+            defer { finishSync.signal(); finishRevoke.signal() }
+            let server = try FakeGmail { request in
+                if request.path == historyPath, request.query["startHistoryId"] == ["100"] {
+                    syncing.signal()
+                    _ = finishSync.wait(5)
+                }
+                if request.path == "/revoke" {
+                    revoking.signal()
+                    _ = finishRevoke.wait(5)
+                    return GmailResponse(200)
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let evidence = try mailboxEvidence(relay)
+            try relay.success("activate", "--approve", "--fixture-evidence", evidence.path)
+            mailbox.history[HistoryPage("100")] = GmailResponse(200, ["historyId": "106"])
+            let sync = try relay.start(["sync"])
+            try #require(syncing.wait(3))
+            let disconnect = try relay.start(["disconnect"])
+            #expect(!revoking.wait(0.25))
+            finishSync.signal()
+            try #expect(sync.wait().successful().contains("Checkpoint: 106"))
+            try #require(revoking.wait(3))
+            try #expect(relay.success("status").contains("Disconnecting"))
+            server.clearRequests()
+            let queued = try relay.start(["sync"])
+            finishRevoke.signal()
+            _ = try disconnect.wait().successful()
+            _ = try queued.wait().successful()
+            #expect(server.requests.map(\.path) == ["/revoke"])
+        }
+
         private var environment: String {
             #if MBRELAY_PRODUCTION
             "production"
