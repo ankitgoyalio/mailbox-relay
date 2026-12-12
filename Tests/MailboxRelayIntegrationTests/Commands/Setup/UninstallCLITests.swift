@@ -34,6 +34,8 @@ extension CLIIntegrationTests {
             }
             let installation = try Installation(origin: server.baseURL)
             for name in ["relay.json.sqlite3", "relay.json.sqlite3-wal", "sync-approval.json", "recovery-approval.json",
+                         "relay.json.sqlite3.primary.inventory", "relay.json.sqlite3.primary.inventory.lock",
+                         "relay.json.sqlite3.secondary.inventory", "relay.json.sqlite3.secondary.inventory-journal",
                          "validation-plan.json", "validation.err", "validation.jsonl", "notes"] {
                 try Data("private".utf8).write(to: installation.file(name))
             }

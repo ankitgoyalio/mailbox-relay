@@ -5,6 +5,160 @@ import Testing
 
 extension CLIIntegrationTests {
     struct ActivationCLITests {
+        @Test
+        func incompleteInventoryCannotBecomeValidationEvidence() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail { request in
+                if request.path == messagesPath, request.token == secondaryToken, request.query["pageToken"] != nil {
+                    return GmailResponse(200, ["resultSizeEstimate": 6])
+                }
+                return mailbox.response(to: request)
+            }
+            mailbox.secondaryPages?.append(["unavailable"])
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
+            let result = try relay.run("validate-mailboxes", plan.path)
+            #expect(result.status != 0)
+            #expect(result.stdout.isEmpty)
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
+        @Test
+        func expiredPageCannotProduceEvidenceAndNextAttemptRebuilds() throws {
+            let mailbox = ActivationMailbox()
+            mailbox.primaryPages = [["p-existing"], mailbox.primary.keys.filter { $0 != "p-existing" }]
+            var reject = true
+            let server = try FakeGmail { request in
+                if reject, request.token == primaryToken, request.path == messagesPath, request.query["pageToken"] != nil {
+                    return GmailResponse(400)
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
+            let failure = try relay.run("validate-mailboxes", plan.path)
+            #expect(failure.status != 0)
+            #expect(failure.stdout.isEmpty)
+            reject = false
+            server.clearRequests()
+            _ = try mailboxEvidence(relay)
+            #expect(server.requests.contains { $0.path == messagesPath + "/p-existing" })
+        }
+
+        @Test
+        func unusualIdentityRequiresCurrentSecondaryInventoryBeforeWriting() throws {
+            let mailbox = ActivationMailbox()
+            let unusual = "<part+tag@example.test>"
+            mailbox.primary["p-existing"] = message("p-existing", unusual)
+            mailbox.secondary["s-read"] = message("s-read", unusual, "UNREAD")
+            var expired = false
+            let server = try FakeGmail { request in
+                if expired, request.token == secondaryToken {
+                    if request.path == profilePath {
+                        return GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "60"])
+                    }
+                    if request.path == historyPath { return GmailResponse(404) }
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("activate", "--approve", "--fixture-evidence", mailboxEvidence(relay).path)
+            mailbox.history[HistoryPage("100")] = GmailResponse(
+                200, ["historyId": "105", "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]]
+            )
+            expired = true
+            server.clearRequests()
+            try #expect(relay.run("sync").status != 0)
+            try #expect(relay.success("status").contains("Pending updates: 1"))
+            #expect(!server.requests.contains { $0.path == messagesPath || $0.method == "POST" })
+            mailbox.secondary["duplicate"] = message("duplicate", unusual, "SPAM")
+            mailbox.secondaryPages = [mailbox.secondary.keys.sorted()]
+            mailbox.history[HistoryPage("105")] = GmailResponse(200, ["historyId": "105"])
+            try #expect(relay.success("sync").contains("Skipped updates: 1"))
+            #expect(server.requests.contains { $0.path == messagesPath })
+            #expect(!server.requests.contains { $0.method == "POST" })
+        }
+
+        @Test
+        func validationReconcilesChangesDuringScanAndReusesOnlyCurrentMetadata() throws {
+            let mailbox = ActivationMailbox()
+            var changed = false
+            let server = try FakeGmail { request in
+                if request.token == secondaryToken {
+                    if request.path == profilePath, changed {
+                        return GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "55"])
+                    }
+                    if request.path == historyPath, request.query["startHistoryId"] == ["50"] {
+                        if request.query["pageToken"] == nil {
+                            return GmailResponse(200, ["historyId": "55", "nextPageToken": "next", "history": [
+                                ["id": "51", "messagesAdded": [["message": ["id": "duplicate"]]]]
+                            ]])
+                        }
+                        return GmailResponse(200, ["historyId": "55", "history": [
+                            ["id": "52", "labelsAdded": [label("s-directWithFilter", "SPAM")]],
+                            ["id": "55", "messagesDeleted": [["message": ["id": "s-directWithoutFilter"]]]]
+                        ]])
+                    }
+                    if request.path == messagesPath, !changed {
+                        changed = true
+                        mailbox.secondary["duplicate"] = message("duplicate", "<forwarded@example.test>", "TRASH")
+                        mailbox.secondary["s-directWithFilter"]?.labels = ["SPAM"]
+                    }
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
+            for _ in 0..<2 {
+                let result = try relay.run("validate-mailboxes", plan.path)
+                let report = try ValidationReport.decode(result.stdout)
+                #expect(report.samples["forwarded"]?.outcome == "ambiguous")
+                #expect(report.samples["directWithFilter"]?.outcome == "excludedForSpamOrTrash")
+                #expect(report.samples["directWithoutFilter"]?.secondaryMatches == 0)
+                #expect(!report.passed)
+            }
+            #expect(server.requests.filter { $0.path == messagesPath }.count == 2)
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
+        @Test(arguments: [primaryToken, secondaryToken])
+        func validationResumesCompletedPagesAndCountsDuplicatesAcrossRestart(token: String) throws {
+            let mailbox = ActivationMailbox()
+            let first = token == primaryToken ? "p-forwarded" : "s-forwarded"
+            let duplicate = message("duplicate", "<forwarded@example.test>", "TRASH")
+            if token == primaryToken {
+                mailbox.primary[duplicate.id] = duplicate
+                mailbox.primaryPages = [[first], mailbox.primary.keys.filter { $0 != first }]
+            } else {
+                mailbox.secondary[duplicate.id] = duplicate
+                mailbox.secondaryPages = [[first], mailbox.secondary.keys.filter { $0 != first }]
+            }
+            var interrupted = true
+            let server = try FakeGmail { request in
+                if interrupted, request.token == token, request.path == messagesPath, request.query["pageToken"] != nil {
+                    return GmailResponse(503)
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
+            let before = try relay.success("status")
+            try #require(relay.run("validate-mailboxes", plan.path).stderr.contains("503"))
+            interrupted = false
+            server.clearRequests()
+            let result = try relay.run("validate-mailboxes", plan.path)
+            #expect(result.status != 0)
+            let report = try ValidationReport.decode(result.stdout)
+            #expect(report.samples["forwarded"]?.outcome == "ambiguous")
+            #expect(!server.requests.contains { $0.path == messagesPath + "/" + first })
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+            try #expect(relay.success("status") == before)
+        }
+
         #if DEBUG && !MBRELAY_CONFIGURED
         @Test
         func reconnectClearsOnlyTheReplacedMailboxFailure() throws {
@@ -653,10 +807,13 @@ extension CLIIntegrationTests {
             mailbox.currentHistoryID = "110"
             let before = try config.success("status")
             mailbox.inventoryAvailable = false
+            mailbox.history[HistoryPage("100")] = GmailResponse(503)
             let rejected = try config.run("activate", "--approve", "--fixture-evidence", evidence)
             #expect(rejected.stderr.contains("HTTP 503"))
             try #expect(config.success("status") == before)
-            mailbox.inventoryAvailable = true
+            mailbox.history[HistoryPage("100")] = GmailResponse(
+                200, ["historyId": "110", "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]]
+            )
             try config.success("activate", "--approve", "--fixture-evidence", evidence)
             let status = try config.success("status")
             #expect(status.contains("Activation: active"))
@@ -906,8 +1063,7 @@ extension CLIIntegrationTests {
             try #expect(development.success("status") == before)
         }
 
-        private func mailboxEvidence(_ relay: RelayCLI) throws -> URL {
-            let plan = relay.scratch.file("plan.json")
+        private func writePlan(to plan: URL) throws {
             try writeValidationPlan(
                 to: plan,
                 start: "90",
@@ -917,6 +1073,11 @@ extension CLIIntegrationTests {
                     "directWithFilter": "directWithFilter"
                 ]
             )
+        }
+
+        private func mailboxEvidence(_ relay: RelayCLI) throws -> URL {
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
             let evidence = relay.scratch.file("mailboxes.json")
             let output = try relay.success("validate-mailboxes", plan.path)
             let report = try ValidationReport.decode(output)

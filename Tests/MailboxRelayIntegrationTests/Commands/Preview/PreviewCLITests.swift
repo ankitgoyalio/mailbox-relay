@@ -140,7 +140,7 @@ extension CLIIntegrationTests {
             let secondaryLists = requests.filter { request in
                 request.authorization == "Bearer \(secondaryToken)" && request.path == messagesPath
             }.map { request in request.query }
-            #expect(!secondaryLists.isEmpty)
+            #expect(secondaryLists.count == 2)
             #expect(secondaryLists.allSatisfy { query in query["q"] == nil })
         }
 

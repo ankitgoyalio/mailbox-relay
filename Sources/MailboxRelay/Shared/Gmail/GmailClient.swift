@@ -123,6 +123,7 @@ private actor GmailAccessToken {
 
 struct GmailClient: Sendable {
     let role: MailboxRole
+    var inventoryCache: InventoryCache?
     private let baseURL: URL
     private let accessToken: GmailAccessToken
     private let session: URLSession
@@ -301,7 +302,7 @@ struct VerifiedMailboxes: Sendable {
 
 enum GmailAccess {
     static func verify(
-        configuration: RelayConfiguration, expectedCredentialFingerprint: String? = nil
+        configuration: RelayConfiguration, expectedCredentialFingerprint: String? = nil, inventoryConfigPath: String? = nil
     ) async throws -> VerifiedMailboxes {
         let provider: any GmailGrantProvider
         let baseURL: URL
@@ -337,10 +338,10 @@ enum GmailAccess {
 
         let pacer = provider is GoogleRefresh
             ? GmailReadPacer(spacing: configuration.fixture == nil ? .milliseconds(250) : .zero) : nil
-        let primary = client(
+        var primary = client(
             .primary, grant: primaryGrant, baseURL: baseURL, session: session, provider: provider, pacer: pacer
         )
-        let secondary = client(
+        var secondary = client(
             .secondary, grant: secondaryGrant, baseURL: baseURL, session: session, provider: provider, pacer: pacer
         )
         let primaryProfile = try await profile(for: primary)
@@ -351,6 +352,11 @@ enum GmailAccess {
         }
         try checkProfile(primaryProfile, role: .primary, configuration: configuration)
         try checkProfile(secondaryProfile, role: .secondary, configuration: configuration)
+        if let inventoryConfigPath {
+            let cache = try InventoryCache(configuration: configuration, configPath: inventoryConfigPath, credentials: credentialFingerprint)
+            primary.inventoryCache = cache
+            secondary.inventoryCache = cache
+        }
         return VerifiedMailboxes(
             primary: primary, secondary: secondary,
             primaryProfile: primaryProfile, secondaryProfile: secondaryProfile,

@@ -69,7 +69,7 @@ struct MailboxValidation {
         let deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
         let plan = try Plan.load(from: planPath)
         let reconnectEvidence = try RelayState.readStatus(configuration: configuration, configPath: configPath).reconnectEvidence
-        let mailboxes = try await GmailAccess.verify(configuration: configuration)
+        let mailboxes = try await GmailAccess.verify(configuration: configuration, inventoryConfigPath: configPath)
         // Bound the history read before inventorying. Never use the persisted poll checkpoint or queue.
         let batch: PrimaryHistoryBatch
         do {

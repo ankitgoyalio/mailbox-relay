@@ -8,7 +8,7 @@ enum Uninstall {
         print("""
             Uninstall \(RelayBuild.command) (\(RelayBuild.environment))?
             Stop and unregister the service, revoke both grants, delete both Keychain credentials,
-            configuration, database, logs, approvals and validation files, and remove the Homebrew package.
+            configuration, database, mailbox inventories, logs, approvals and validation files, and remove the Homebrew package.
             Revocation can affect other installations using the same Google account and project.
             Gmail messages and labels will be unchanged.
             Type uninstall to confirm:
@@ -107,10 +107,12 @@ enum Uninstall {
     }
 
     private static let unsafe = RelayFailure("Unsafe relay installation path. Check ownership and links before retrying uninstall.")
-    private static let owned: Set<String> = [
+    private static let owned = Set([
         "relay.json", "relay.json.sqlite3", "relay.json.sqlite3-wal", "relay.json.sqlite3-shm", "relay.json.sqlite3-journal",
         "validation-plan.json", "validation.jsonl", "validation.err", "sync-approval.json", "recovery-approval.json"
-    ]
+    ]).union(MailboxRole.allCases.flatMap { role in
+        ["", ".lock", "-journal", "-wal", "-shm"].map { "relay.json.sqlite3." + role.rawValue + ".inventory" + $0 }
+    })
 
     private static func clean(_ fd: Int32, names: [String]) -> Bool {
         var complete = true

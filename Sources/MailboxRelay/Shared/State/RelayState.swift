@@ -617,7 +617,7 @@ struct RelayState {
         date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
     }
 
-    private static func stateURL(configuration: RelayConfiguration, configPath: String) throws -> URL {
+    static func stateURL(configuration: RelayConfiguration, configPath: String) throws -> URL {
         if configuration.fixture == nil {
             try LoginDeployment.requireConfiguration(configuration, path: configPath)
             return URL(fileURLWithPath: configPath).appendingPathExtension("sqlite3")
@@ -638,7 +638,7 @@ struct RelayState {
         return resolved
     }
 
-    private static func openPrivateFile(_ path: String, readOnly: Bool = false) throws -> Int32 {
+    static func openPrivateFile(_ path: String, readOnly: Bool = false) throws -> Int32 {
         let access = readOnly ? O_RDONLY : O_RDWR | O_CREAT
         let descriptor = open(path, access | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, S_IRUSR | S_IWUSR)
         guard descriptor >= 0 else {

@@ -38,7 +38,8 @@ enum ScheduledSync {
                     throw RelayFailure("Live approval requires evidence from the current boot session.")
                 }
                 let mailboxes = try await GmailAccess.verify(
-                    configuration: configuration, expectedCredentialFingerprint: liveApproval?.credentialFingerprint
+                    configuration: configuration, expectedCredentialFingerprint: liveApproval?.credentialFingerprint,
+                    inventoryConfigPath: configPath
                 )
                 if status.activation == nil {
                     let fresh = try await FreshCheckpoint.capture(using: mailboxes)
@@ -124,7 +125,8 @@ enum ScheduledSync {
             do {
                 try await SyncRun.run(state: state, at: configuration.fixture?.now) {
                     let verified = try await GmailAccess.verify(
-                        configuration: configuration, expectedCredentialFingerprint: approval?.credentialFingerprint
+                        configuration: configuration, expectedCredentialFingerprint: approval?.credentialFingerprint,
+                        inventoryConfigPath: configPath
                     )
                     grantsVerified = true
                     return verified
