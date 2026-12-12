@@ -51,6 +51,7 @@ enum OAuthEnrollment {
     }
 
     static func runAtLogin(paths: (String, String)?, callbackPort: UInt16) async throws {
+        print(grantNotice)
         let requirement = RelayFailure("Run login enrollment in an interactive terminal for the installed Homebrew relay.")
         guard isatty(STDIN_FILENO) == 1, isatty(STDOUT_FILENO) == 1 else {
             throw requirement
@@ -92,6 +93,13 @@ enum OAuthEnrollment {
         print(nextSteps)
     }
 
+    static let grantNotice = RelayBuild.allowsTemporaryGrants
+        ? """
+        Warning: External Testing Gmail authorizations expire seven days after each account consents, even if Google omits the lifetime.
+        Testing grants cannot establish production durability. To approve temporary grants in development, set temporaryGrantsAccepted to true and durableGrantsVerified to false.
+        """
+        : "Before approving sync, verify grant durability independently. A missing refresh token lifetime does not prove durability."
+
     private static let saveFailure = RelayFailure("Mailbox Relay could not save both grants. Writes remain paused.")
     private static let nextSteps = "Writes remain paused until live pairing validation and explicit activation approval."
 
@@ -101,6 +109,7 @@ enum OAuthEnrollment {
         guard let fixture = configuration.fixture, configuration.runAtLogin != true else {
             throw RelayFailure("Setup with --config requires a loopback fixture.")
         }
+        print(grantNotice)
         let client = DesktopOAuthClient(projectID: "fixture", clientID: "fixture-client", clientSecret: "fixture-secret")
         let grants = try await collectGrants(client, client, configuration: configuration, callbackPort: 0)
         let session = GmailAccess.makeSession()
@@ -221,9 +230,11 @@ enum OAuthEnrollment {
         }
         guard let token = try? JSONDecoder().decode(TokenResponse.self, from: data),
               token.token_type.caseInsensitiveCompare("Bearer") == .orderedSame,
-              token.refresh_token_expires_in == nil,
               let refresh = token.refresh_token, !refresh.isEmpty else {
-            throw RelayFailure("Google did not return a durable offline grant for the \(role.name).")
+            throw RelayFailure("Google did not return an offline grant for the \(role.name).")
+        }
+        if !RelayBuild.allowsTemporaryGrants, token.refresh_token_expires_in != nil {
+            throw RelayFailure("Production cannot use a time-limited refresh token for the \(role.name).")
         }
         let grant = GmailGrant(accessToken: token.access_token, scopes: Set(token.scope.split(separator: " ").map(String.init)))
         try await GmailAccess.verifyEnrollment(

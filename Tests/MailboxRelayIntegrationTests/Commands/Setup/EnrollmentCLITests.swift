@@ -28,6 +28,53 @@ extension CLIIntegrationTests {
         }
 
         @Test
+        func omittedRefreshLifetimeDoesNotEstablishDurability() throws {
+            let google = try FakeGmail(consent)
+            let relay = try RelayCLI(RelayConfiguration(google.baseURL))
+            let output = try relay.success("setup")
+            #if MBRELAY_PRODUCTION
+            #expect(!output.contains("External Testing"))
+            #expect(output.contains("verify grant durability"))
+            #expect(!output.contains("temporaryGrantsAccepted"))
+            #else
+            #expect(output.contains("External Testing"))
+            #expect(output.contains("temporaryGrantsAccepted"))
+            #expect(output.contains("cannot establish production durability"))
+            #expect(output.contains("seven days after each account consents"))
+            #expect(output.contains("even if Google omits the lifetime"))
+            #endif
+            try #expect(relay.success("status").contains("Activation: inactive"))
+        }
+
+        @Test(arguments: ["primary", "secondary"])
+        func explicitRefreshLifetimeIsForDevelopmentOnly(_ role: String) throws {
+            let google = try FakeGmail { request in
+                let response = consent(request)
+                guard request.path == "/token", form(request)["code"] == ["secret-\(role)"] else {
+                    return response
+                }
+                var token = response.body
+                token["refresh_token_expires_in"] = 604800
+                return GmailResponse(200, token)
+            }
+            let relay = try RelayCLI(RelayConfiguration(google.baseURL))
+            let result = try relay.run("setup")
+            assertRedacted(result)
+            let saved = google.requests.contains { $0.path == "/enroll-login-pair" }
+            #if MBRELAY_PRODUCTION
+            #expect(result.status != 0)
+            #expect(result.stderr.contains("time-limited"))
+            #expect(result.stderr.contains(role.capitalized + " mailbox"))
+            #expect(!saved)
+            #else
+            let output = try result.successful()
+            #expect(output.contains("seven days after each account consents"))
+            #expect(saved)
+            #endif
+            try #expect(relay.success("sync").contains("Activation: inactive"))
+        }
+
+        @Test
         func failedPairSaveLeavesSetupUnapprovedAndCanBeRetried() throws {
             let fail = TestSignal()
             let google = try FakeGmail { request in
@@ -187,7 +234,7 @@ private func consent(_ request: GmailRequest) -> GmailResponse {
         case "/token":
             let primary = form(request)["code"] == ["secret-primary"]
             return GmailResponse(200, [
-                "access_token": primary ? primaryToken : secondaryToken, "token_type": "Bearer",
+                "access_token": primary ? primaryToken : secondaryToken, "token_type": "Bearer", "expires_in": 3600,
                 "refresh_token": primary ? "private-primary" : "private-secondary",
                 "scope": scopePrefix + (primary ? "gmail.metadata" : "gmail.modify")
             ])
