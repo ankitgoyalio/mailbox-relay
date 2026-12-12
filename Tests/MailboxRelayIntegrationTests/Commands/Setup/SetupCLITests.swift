@@ -20,6 +20,7 @@ extension CLIIntegrationTests {
 
             #expect(help.status == 0, "\(help.stderr)")
             #expect(help.stdout.contains("\(command) setup"))
+            #expect(help.stdout.contains("\(command) sync now"))
             #expect(setup.stdout.contains("Primary mailbox"))
         }
 

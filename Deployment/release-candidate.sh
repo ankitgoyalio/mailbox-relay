@@ -92,9 +92,9 @@ from pathlib import Path
 plist, label, prefix, config = sys.argv[1:]
 job = plistlib.loads(Path(plist).read_bytes())
 args = job["ProgramArguments"]
-if (job["Label"] != label or args[1:] != ["--config", config, "sync"]
+if (job["Label"] != label or "Program" in job or args[1:] != ["--config", config, "sync"]
         or not Path(args[0]).samefile(Path(prefix) / "libexec/mbrelay")
-        or not job.get("RunAtLoad") or job.get("StartInterval") != 60):
+        or not job.get("RunAtLoad") or job.get("StartInterval") != 900):
     sys.exit("Unexpected Homebrew login service.")
 PY
 brew services stop "$formula"

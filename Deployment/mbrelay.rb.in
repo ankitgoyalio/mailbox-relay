@@ -18,7 +18,7 @@ class __CLASS__ < Formula
     directory = Pathname(Dir.home)/"Library/Application Support/MailboxRelay__RESOURCE_SUFFIX__"
     run [opt_libexec/"mbrelay", "--config", directory/"relay.json", "sync"]
     run_type :interval
-    interval 60
+    interval 900
     run_at_load true
     process_type :background
   end

@@ -147,8 +147,19 @@ struct RelayState {
         return try await operation(state, openDatabase)
     }
 
-    static func acquireLock(_ lock: Int32) throws {
-        while flock(lock, LOCK_EX) != 0 {
+    static func withIdleRelay(configuration: RelayConfiguration, configPath: String, operation: () throws -> Void) throws {
+        let file = try stateURL(configuration: configuration, configPath: configPath)
+        let lock = try openPrivateFile(file.path + ".lock")
+        defer { close(lock) }
+        try acquireLock(lock, wait: false)
+        try operation()
+    }
+
+    static func acquireLock(_ lock: Int32, wait: Bool = true) throws {
+        while flock(lock, wait ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 {
+            if !wait, errno == EWOULDBLOCK {
+                throw RelayFailure("Relay busy. Check \(RelayBuild.command) status and try again later.")
+            }
             guard errno == EINTR else { throw RelayFailure("Could not lock relay state.") }
         }
 
@@ -315,7 +326,7 @@ struct RelayState {
         if replacing.contains(rejected) { try clearRejectedGrant() }
     }
 
-    // Claim delivery before invoking macOS so a denied or interrupted request cannot repeat every minute.
+    // Claim delivery before invoking macOS so a denied or interrupted request cannot repeat on every run.
     func recordScheduledFailure(_ message: String, rejected: MailboxRole?) throws -> MailboxRole? {
         try database.transaction {
             try database.execute("""

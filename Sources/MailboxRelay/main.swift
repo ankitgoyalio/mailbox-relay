@@ -7,6 +7,7 @@ let usage = """
     Environment: \(RelayBuild.environment)
     Usage: \(RelayBuild.command) setup
            \(RelayBuild.command) status
+           \(RelayBuild.command) sync now
            \(RelayBuild.command) reconnect [primary|secondary]
            \(RelayBuild.command) disconnect
            \(RelayBuild.command) uninstall
@@ -103,11 +104,21 @@ do {
         try await Disconnect.run(configuration: RelayConfiguration.load(from: path), configPath: path)
         exit(0)
     }
-    if arguments == ["status"] || arguments == ["setup"] {
+    if arguments == ["status"] || arguments == ["setup"] || arguments == ["sync", "now"] {
         var installedPath = LoginDeployment.configPath
+        var fixtureRoot: URL?
         #if DEBUG && !MBRELAY_CONFIGURED
         if let root = ProcessInfo.processInfo.environment["MBRELAY_FIXTURE_ROOT"] {
-            let installation = try LoginDeployment.Homebrew(fixtureRoot: URL(fileURLWithPath: root))
+            fixtureRoot = URL(fileURLWithPath: root)
+        }
+        #endif
+        if arguments == ["sync", "now"] {
+            try LoginDeployment.Homebrew(fixtureRoot: fixtureRoot).requestSync()
+            exit(0)
+        }
+        #if DEBUG && !MBRELAY_CONFIGURED
+        if let fixtureRoot {
+            let installation = try LoginDeployment.Homebrew(fixtureRoot: fixtureRoot)
             installedPath = installation.directory.appendingPathComponent("relay.json").path
             if arguments == ["setup"] {
                 try SetupWizard.prepareInstallation(installation)

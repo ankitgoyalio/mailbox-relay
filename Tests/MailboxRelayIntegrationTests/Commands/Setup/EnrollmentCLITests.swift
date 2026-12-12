@@ -8,7 +8,7 @@ import Testing
 extension CLIIntegrationTests {
     struct EnrollmentCLITests {
         @Test
-        func freshHomebrewSetupRegistersBeforeConsentAndUsesInstalledStatus() throws {
+        func freshHomebrewSetupRegistersBeforeConsentAndSupportsInstalledCommands() throws {
             let root = try ScratchDirectory()
             let home = root.url.resolvingSymlinksInPath()
             #if MBRELAY_PRODUCTION
@@ -40,11 +40,49 @@ extension CLIIntegrationTests {
             #expect(google.requests.compactMap { $0.query["login_hint"]?.first } == [primaryEmail, secondaryEmail])
             let attributes = try FileManager.default.attributesOfItem(atPath: config.path)
             #expect(attributes[.posixPermissions] as? Int == 0o600)
+
+            let launchctl = root.file("launchctl")
+            try Data("""
+                #!/bin/sh
+                echo "$*" >> calls
+                """.utf8).write(to: launchctl)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launchctl.path)
+            func trigger() throws -> CLIResult {
+                try RelayProcess(["sync", "now"], environment: environment).wait(seconds: 3)
+            }
+
+            let jobFile = root.file(job + ".plist")
+            var overridden = try #require(PropertyListSerialization.propertyList(from: plist, format: nil) as? JSONObject)
+            overridden["Program"] = "/usr/bin/false"
+            try PropertyListSerialization.data(fromPropertyList: overridden, format: .xml, options: 0).write(to: jobFile)
+            try #expect(trigger().stderr.contains("LaunchAgent"))
+            try plist.write(to: jobFile)
+
+            google.clearRequests()
+            let lock = try FileHandle(forUpdating: config.appendingPathExtension("sqlite3.lock"))
+            try #require(flock(lock.fileDescriptor, LOCK_EX) == 0)
+            let busy = try trigger()
+            try lock.close()
+            #expect(busy.status != 0)
+            #expect(busy.stderr.contains("busy"))
+
+            let requested = try trigger().successful()
+            #expect(requested.contains("Writes remain paused"))
+            #expect(requested.contains("\(name) status"))
+            let calls = root.file("calls")
+            try #expect(String(contentsOf: calls, encoding: .utf8) == "kickstart gui/\(getuid())/\(job)\n")
+            #expect(google.requests.isEmpty)
+
             let disconnected = try RelayProcess(["--config", config.path, "disconnect"]).wait()
             #expect(disconnected.stdout.contains("Disconnected"))
             let status = try RelayProcess(["status"], environment: environment).wait().successful()
             #expect(status.contains("Activation: inactive"))
             #expect(status.contains("Run \(name) reconnect"))
+            try FileManager.default.removeItem(at: calls)
+            let blocked = try trigger()
+            #expect(blocked.status != 0)
+            #expect(blocked.stderr.contains("\(name) reconnect"))
+            #expect(!FileManager.default.fileExists(atPath: calls.path))
         }
 
         @Test(arguments: ["wrong account", "extra scope", "canceled"])

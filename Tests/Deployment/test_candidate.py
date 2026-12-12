@@ -55,6 +55,8 @@ class Candidate(unittest.TestCase):
         self.assertIn('Library/Application Support/MailboxRelay-dev', formula)
         self.assertIn('name macos: "sh.brew.mbrelay-dev"', formula)
         self.assertIn('run [opt_libexec/"mbrelay", "--config", directory/"relay.json", "sync"]', formula)
+        self.assertIn("interval 900", formula)
+        self.assertIn("run_at_load true", formula)
         self.assertIn('assert_equal "development"', formula)
         self.assertNotIn("__", formula)
         archive.write_text("tampered")

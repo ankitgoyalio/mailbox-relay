@@ -2,7 +2,7 @@
 
 See [private Homebrew candidates](private-candidates.md) for the manual signed release workflow and isolated installation.
 
-Homebrew runs `sync` at desktop login and every 60 seconds through the
+Homebrew runs `sync` at desktop login and every 15 minutes through the
 signed-in account’s LaunchAgent. After a restart, sign in to resume sync.
 The account owns the relay state and keeps the two refresh tokens in separate
 login Keychain items. See [ADR 0004](adr/0004-run-mailbox-relay-at-login-with-homebrew.md).
@@ -134,13 +134,27 @@ environment and error or health summary into your support message. Remove
 addresses, identifiers and fingerprints. Keep credentials, authorization
 codes, message content, approval files and the database private.
 
+## Request an immediate run
+
+Run `mbrelay sync now` for production or `mbrelay-dev sync now` for development
+from the signed-in desktop account. Each command uses its installed configuration
+and asks launchd to start the verified Homebrew job. It leaves any running job
+alone. If the relay is busy, check `$relay status` before retrying.
+
+A successful request confirms that launchd accepted it. Check the last successful
+run and pending updates with `$relay status`. While activation or renewal is
+pending, the LaunchAgent can collect authentication evidence but writes stay
+paused. Only the LaunchAgent records that evidence. A disconnect or history
+gap blocks the request until you reconnect or recover.
+
 ## Verify the LaunchAgent
 
 Before first activation and while approval is invalid, the scheduled job
 refreshes both grants and reads both profiles. It records authentication
 evidence in the daily JSON lines file. Check the most recent successful
 record before starting mailbox validation. The error file exists only if
-a scheduled run failed that day.
+a scheduled run failed that day. To request fresh evidence now, run
+`$relay sync now` and check the log after the job finishes.
 
 ```fish
 set logs "$relay_dir/Logs-"($relay --environment)

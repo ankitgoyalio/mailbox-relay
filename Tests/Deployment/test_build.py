@@ -80,6 +80,7 @@ class ConfiguredBuild(unittest.TestCase):
             help_text = subprocess.check_output([relay, "--help"], text=True)
             self.assertNotIn("CLIENT_JSON", help_text)
             self.assertIn(f"mbrelay{suffix} status", help_text)
+            self.assertIn(f"mbrelay{suffix} sync now", help_text)
             simulated = subprocess.run([relay, "--config", self.root / "absent.json", "disconnect"],
                                        capture_output=True, text=True)
             self.assertIn("Usage:", simulated.stderr)

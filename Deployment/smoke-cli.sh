@@ -5,7 +5,7 @@ environment=$1
 relay=$2
 [[ $("$relay" --environment) == "$environment" ]] || exit 1
 help=$("$relay" --help </dev/null)
-[[ $help == *"Environment: $environment"* && $help == *" setup"* && $help != *CLIENT_JSON* ]] || exit 1
+[[ $help == *"Environment: $environment"* && $help == *" setup"* && $help == *" sync now"* && $help != *CLIENT_JSON* ]] || exit 1
 
 # Configured setup must stop before reading the installed configuration.
 setup_status=0

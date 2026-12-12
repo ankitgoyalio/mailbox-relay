@@ -113,6 +113,7 @@ enum LoginDeployment {
         guard let job = try? readOwnedFile(path, forbiddenMode: S_IWGRP | S_IWOTH),
               let plist = try? PropertyListSerialization.propertyList(from: job, options: [], format: nil),
               let jobInfo = plist as? [String: Any], jobInfo["Label"] as? String == label,
+              jobInfo["Program"] == nil,
               jobInfo["StandardOutPath"] == nil,
               jobInfo["StandardErrorPath"] == nil,
               let arguments = jobInfo["ProgramArguments"] as? [String],
@@ -227,11 +228,43 @@ extension LoginDeployment {
             guard try isRegistered() else { throw RelayFailure("Homebrew did not register the login service. Retry setup.") }
         }
 
+        private var serviceTarget: String { "gui/\(getuid())/\(LoginDeployment.label)" }
+
+        func requestSync() throws {
+            let path = directory.appendingPathComponent("relay.json").path
+            let configuration = try RelayConfiguration.load(from: path)
+            guard (configuration.fixture != nil) == (fixtureRoot != nil) else { throw unsafe }
+            try RelayState.withIdleRelay(configuration: configuration, configPath: path) {
+                try verifyJob()
+                let status = try ScheduledSync.status(configuration: configuration, configPath: path)
+                if status.blocksSync { throw RelayFailure(status.pause ?? "Finish reconnect or disconnect before syncing.") }
+                if status.progress.historyGap != nil { throw RelayFailure("Sync paused. Review the history gap before recovery.") }
+                try kickstart()
+                print("Requested a LaunchAgent run. Check progress with \(RelayBuild.command) status.")
+                if status.activation == nil || status.pause != nil || status.rejectedGrant != nil {
+                    print("Writes remain paused. \(status.pause ?? "Check mailbox authentication and activation approval.")")
+                }
+            }
+        }
+
+        private func kickstart() throws {
+            let task = Process()
+            task.executableURL = fixtureRoot?.appendingPathComponent("launchctl") ?? URL(fileURLWithPath: "/bin/launchctl")
+            task.currentDirectoryURL = fixtureRoot ?? LoginDeployment.home
+            task.arguments = ["kickstart", serviceTarget]
+            task.standardOutput = FileHandle.nullDevice
+            task.standardError = FileHandle.nullDevice
+            let failure = RelayFailure("Could not request sync. Check the Homebrew service for \(RelayBuild.command).")
+            do { try task.run() } catch { throw failure }
+            task.waitUntilExit()
+            guard task.terminationStatus == 0 else { throw failure }
+        }
+
         func isRegistered() throws -> Bool {
             if fixtureRoot != nil { return try jobExists() }
             let check = Process()
             check.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-            check.arguments = ["print", "gui/\(getuid())/\(LoginDeployment.label)"]
+            check.arguments = ["print", serviceTarget]
             check.standardOutput = FileHandle.nullDevice
             check.standardError = FileHandle.nullDevice
             try check.run()
