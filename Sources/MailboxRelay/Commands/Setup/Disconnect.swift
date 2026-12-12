@@ -43,7 +43,7 @@ enum Disconnect {
                     try state.recordDisconnect(role, removed: progress.removed, revoked: progress.revoked)
                 }
                 if !progress.revoked {
-                    issues.append("\(role.name) revocation unconfirmed. Remove access for that account at https://myaccount.google.com/connections.")
+                    issues.append(unconfirmed(role))
                 }
             }
             print("Sync stopped. Configuration and sync state retained.")
@@ -53,7 +53,11 @@ enum Disconnect {
         }
     }
 
-    private static func revoke(_ role: MailboxRole, fixture: FixtureConfiguration?, session: URLSession) async -> Bool {
+    static func unconfirmed(_ role: MailboxRole) -> String {
+        "\(role.name) revocation unconfirmed. Remove access for that account at https://myaccount.google.com/connections."
+    }
+
+    static func revoke(_ role: MailboxRole, fixture: FixtureConfiguration?, session: URLSession) async -> Bool {
         let token: String
         let origin: URL
         do {

@@ -114,8 +114,12 @@ struct RelayState {
         let file = try stateURL(configuration: configuration, configPath: configPath)
         let lock = try openPrivateFile(file.path + ".lock")
         defer { close(lock) }
-        while flock(lock, LOCK_EX) != 0 {
-            guard errno == EINTR else { throw RelayFailure("Could not lock relay state.") }
+        try acquireLock(lock)
+        if configuration.fixture == nil {
+            guard let data = try? LoginDeployment.readPrivateFile(configPath),
+                  sha256(data) == configuration.sourceFingerprint else {
+                throw RelayFailure("The relay configuration was removed or changed while waiting.")
+            }
         }
 
         // Keep the lock across HTTP requests and independent SQLite transactions.
@@ -124,6 +128,17 @@ struct RelayState {
         }
         let state = FileManager.default.fileExists(atPath: file.path) ? try openDatabase() : nil
         return try await operation(state, openDatabase)
+    }
+
+    static func acquireLock(_ lock: Int32) throws {
+        while flock(lock, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw RelayFailure("Could not lock relay state.") }
+        }
+
+        // Uninstall unlinks the lock before releasing it. Waiters must not reopen deleted state.
+        var info = stat()
+        guard fstat(lock, &info) == 0, info.st_nlink == 1, info.st_uid == getuid(),
+              info.st_mode & S_IFMT == S_IFREG else { throw RelayFailure("Relay lock removed or unsafe.") }
     }
 
     private static func openState(at file: URL, binding: StateBinding) throws -> Self {

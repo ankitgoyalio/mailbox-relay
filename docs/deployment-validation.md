@@ -303,3 +303,19 @@ the two development items (accounts `primary` and `secondary` under the exact
 development service above) in Keychain Access and the `MailboxRelay-dev`
 directory under your Library’s Application Support folder. Check the production
 job and status again. Removing local items does not revoke Google grants.
+
+## Verify uninstall on a disposable Mac
+
+Use a disposable signed Homebrew installation and test accounts only. Revoking
+a grant can disconnect other installations using that Google account and
+project. Run `mbrelay-dev uninstall` for development or `mbrelay uninstall`
+for production. Cancel once and check that the job, both login Keychain items,
+database and package remain. Repeat and type `uninstall` to confirm.
+
+Verify that the selected job is absent from launchd and ~/Library/LaunchAgents,
+the formula is absent from Homebrew, and both selected login Keychain items
+are gone. Check the private directory for leftover relay files. Unrelated
+files and the other environment should be unchanged. Repeat offline on a
+fresh disposable installation. For each unconfirmed mailbox, review
+[Google Account Connections](https://myaccount.google.com/connections)
+and remove access there. Local deletion cannot confirm remote revocation.
