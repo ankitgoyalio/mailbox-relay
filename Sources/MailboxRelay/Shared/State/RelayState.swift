@@ -53,6 +53,8 @@ struct RelayStatus {
     var pause: String? = nil
     var rejectedGrant: MailboxRole? = nil
     var scheduledFailure: String? = nil
+    var awaitingApproval = false
+    var reconnectEvidence: String?
     var disconnectHealth: String?
     var disconnected: Bool { disconnectHealth != nil }
 
@@ -66,7 +68,7 @@ struct RelayStatus {
         else { "Awaiting first poll" }
         print("Environment: \(RelayBuild.environment)")
         print("Health: \(health)")
-        print("Activation: \(disconnected || activation == nil ? "inactive" : "active")")
+        print("Activation: \(disconnected || awaitingApproval || activation == nil ? "inactive" : "active")")
         if let pause { print("Pause: \(pause)") }
         if let rejectedGrant { print("Pause: \(RejectedGrant(role: rejectedGrant).localizedDescription)") }
         if let scheduledFailure { print("Scheduled sync failure: \(scheduledFailure)") }
@@ -210,11 +212,21 @@ struct RelayState {
             progress: progress(), pending: pendingUpdates(), activation: activation(),
             rejectedGrant: rejectedGrant(), scheduledFailure: scheduledFailure()
         )
+        if try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'relay_reconnect'", decode: { _ in true }).isEmpty {
+            report.awaitingApproval = true
+            report.reconnectEvidence = try database.query("SELECT evidence FROM relay_reconnect") { $0.text(0) }.first ?? nil
+            report.pause = report.reconnectEvidence == nil
+                ? "Waiting for scheduled authentication of both mailboxes."
+                : "Review fresh mailbox validation and renew activation approval."
+        }
         if try isDisconnected() {
             let complete = try MailboxRole.allCases.allSatisfy { try disconnectProgress($0).removed }
             report.disconnectHealth = complete ? "Disconnected" : "Disconnecting"
             report.scheduledFailure = nil
-            if !complete { report.pause = "Run \(RelayBuild.command) disconnect to finish removing credentials." }
+            if report.awaitingApproval, let missing = try MailboxRole.allCases.first(where: { try disconnectProgress($0).removed }) {
+                report.disconnectHealth = "Disconnected"
+                report.pause = "Run \(RelayBuild.command) reconnect \(missing.rawValue) to restore the \(missing.name)."
+            } else if !complete { report.pause = "Run \(RelayBuild.command) disconnect to finish removing credentials." }
         }
         guard try !database.query(
             "SELECT 1 FROM sqlite_schema WHERE name = 'apply_outcomes'", decode: { _ in true }
@@ -289,31 +301,72 @@ struct RelayState {
 
     // Keep setup and disconnect from replacing or deleting each other's credentials.
     static func withEnrollment(
-        configuration: RelayConfiguration, configPath: String, save: () async throws -> Void
+        configuration: RelayConfiguration, configPath: String, roles: [MailboxRole]? = nil,
+        save: () async throws -> Void
     ) async throws {
-        try await withStateLock(configuration: configuration, configPath: configPath) { state, _ in
-            guard let state, try state.isDisconnected() else { return try await save() }
+        try await withStateLock(configuration: configuration, configPath: configPath) { existing, createState in
+            let disconnected = try existing?.isDisconnected() == true
+            guard roles != nil || disconnected else { return try await save() }
+            let state = try existing ?? createState()
+            let replacing = roles ?? MailboxRole.allCases
+            if disconnected, replacing.count == 1, try !state.status().awaitingApproval,
+               try !MailboxRole.allCases.allSatisfy({ try state.disconnectProgress($0).removed }) {
+                throw RelayFailure("Finish disconnect or reconnect both mailboxes after an interrupted credential change.")
+            }
+            // Keychain and SQLite cannot commit together. Fence a live replacement
+            // before touching either item. After an interruption, require both
+            // consents or disconnect again to clean up any partially saved items.
             if configuration.fixture == nil {
-                // An interrupted helper may leave new Keychain items for disconnect to remove.
-                try state.database.execute("UPDATE relay_disconnect SET removed = 0, revoked = 0")
+                try state.database.transaction {
+                    try state.prepareDisconnect()
+                    for role in replacing { try state.recordDisconnect(role, removed: false, revoked: false) }
+                }
             }
             try await save()
-            try state.database.execute("DROP TABLE relay_disconnect")
+            try state.database.transaction {
+                try state.database.execute("""
+                    CREATE TABLE IF NOT EXISTS relay_reconnect (evidence TEXT);
+                    DELETE FROM relay_reconnect;
+                    INSERT INTO relay_reconnect VALUES (NULL);
+                    """)
+                if let rejected = try state.rejectedGrant(), replacing.contains(rejected) {
+                    try state.clearRejectedGrant()
+                }
+                if disconnected || configuration.fixture == nil {
+                    for role in replacing { try state.recordDisconnect(role, removed: false, revoked: false) }
+                    if try MailboxRole.allCases.allSatisfy({ try !state.disconnectProgress($0).removed }) {
+                        try state.database.execute("DROP TABLE relay_disconnect")
+                    }
+                }
+            }
         }
+    }
+
+    func recordReconnectEvidence(_ evidence: String) throws {
+        try database.run("UPDATE relay_reconnect SET evidence = ?", [evidence])
+    }
+
+    func finishReconnect() throws {
+        try database.execute("DROP TABLE IF EXISTS relay_reconnect")
     }
 
     func isDisconnected() throws -> Bool {
         try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'relay_disconnect'") { _ in true }.isEmpty
     }
 
+    private func prepareDisconnect() throws {
+        try database.execute("""
+            CREATE TABLE IF NOT EXISTS relay_disconnect (
+                role TEXT PRIMARY KEY, removed INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO relay_disconnect(role) VALUES ('primary'), ('secondary');
+            """)
+        try finishReconnect()
+    }
+
     func beginDisconnect() throws {
         try database.transaction {
-            try database.execute("""
-                CREATE TABLE IF NOT EXISTS relay_disconnect (
-                    role TEXT PRIMARY KEY, removed INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0
-                );
-                INSERT OR IGNORE INTO relay_disconnect(role) VALUES ('primary'), ('secondary');
-                """)
+            try prepareDisconnect()
             try clearRejectedGrant()
             // A renewed approval must reuse the existing index and checkpoint.
             if try activation() != nil { try renewApproval("disconnected") }

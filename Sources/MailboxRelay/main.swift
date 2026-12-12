@@ -6,6 +6,7 @@ let clientArguments = DesktopOAuthClient.configured == nil ? " PRIMARY_CLIENT_JS
 let usage = """
     Environment: \(RelayBuild.environment)
     Usage: \(RelayBuild.command) setup
+           \(RelayBuild.command) reconnect [primary|secondary]
            \(RelayBuild.command) disconnect
            \(RelayBuild.command) enroll-login\(clientArguments) [--callback-port PORT]
            \(RelayBuild.command) --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
@@ -13,6 +14,12 @@ let usage = """
            \(RelayBuild.command) --config PATH activate --approve [--fixture-evidence REPORT]
            \(RelayBuild.command) --config PATH recover --approve
     """
+
+private func reconnectRoles(_ arguments: [String]) throws -> [MailboxRole] {
+    if arguments.count == 1 { return MailboxRole.allCases }
+    guard arguments.count == 2, let role = MailboxRole(rawValue: arguments[1]) else { throw RelayFailure(usage) }
+    return [role]
+}
 
 private enum CLICommand: String {
     case verifyAuth = "verify-auth"
@@ -72,6 +79,10 @@ do {
         print(RelayBuild.environment)
         exit(0)
     }
+    if arguments.first == "reconnect", !arguments.contains("--config") {
+        try await OAuthEnrollment.runAtLogin(paths: nil, callbackPort: 0, roles: reconnectRoles(arguments))
+        exit(0)
+    }
     if arguments == ["disconnect"] {
         let path = LoginDeployment.configPath
         try await Disconnect.run(configuration: RelayConfiguration.load(from: path), configPath: path)
@@ -111,6 +122,10 @@ do {
     let path = arguments[option + 1]
     arguments.removeSubrange(option...(option + 1))
     #if DEBUG && !MBRELAY_CONFIGURED
+    if arguments.first == "reconnect" {
+        try await OAuthEnrollment.runFixture(configuration: RelayConfiguration.load(from: path), configPath: path, roles: reconnectRoles(arguments))
+        exit(0)
+    }
     if arguments == ["setup"] {
         try await OAuthEnrollment.runFixture(configuration: RelayConfiguration.load(from: path), configPath: path)
         exit(0)

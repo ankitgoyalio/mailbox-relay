@@ -45,6 +45,7 @@ struct MailboxValidation {
         let schemaVersion: Int
         let environment: String
         let deployment: DeploymentStamp?
+        let reconnectEvidence: String?
         let fixtureBinding: String?
         let credentialFingerprint: String?
         let observedAt: Date
@@ -67,6 +68,7 @@ struct MailboxValidation {
     static func run(configuration: RelayConfiguration, configPath: String, planPath: String) async throws {
         let deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
         let plan = try Plan.load(from: planPath)
+        let reconnectEvidence = try RelayState.readStatus(configuration: configuration, configPath: configPath).reconnectEvidence
         let mailboxes = try await GmailAccess.verify(configuration: configuration)
         // Bound the history read before inventorying. Never use the persisted poll checkpoint or queue.
         let batch: PrimaryHistoryBatch
@@ -118,6 +120,7 @@ struct MailboxValidation {
             schemaVersion: 2,
             environment: configuration.fixture == nil ? "live" : "fixture",
             deployment: deployment,
+            reconnectEvidence: reconnectEvidence,
             fixtureBinding: StateBinding(configuration: configuration).fixtureApprovalFingerprint,
             credentialFingerprint: mailboxes.credentialFingerprint,
             observedAt: Date(),

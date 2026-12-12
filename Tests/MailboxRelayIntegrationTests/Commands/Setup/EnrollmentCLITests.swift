@@ -7,6 +7,65 @@ import Testing
 
 extension CLIIntegrationTests {
     struct EnrollmentCLITests {
+        @Test(arguments: ["wrong account", "extra scope", "canceled"])
+        func reconnectDiscardsBothGrantsWhenSecondaryConsentFails(_ problem: String) throws {
+            let google = try FakeGmail { request in
+                if problem == "wrong account", request.token == secondaryToken {
+                    return GmailResponse(200, ["emailAddress": primaryEmail, "historyId": "42"])
+                }
+                if problem == "extra scope", request.path == "/token", form(request)["code"] == ["secret-secondary"] {
+                    var token = consent(request).body
+                    token["scope"] = scopePrefix + "gmail.modify " + scopePrefix + "gmail.send"
+                    return GmailResponse(200, token)
+                }
+                if problem == "canceled", request.query["login_hint"] == [secondaryEmail],
+                   let redirect = request.query["redirect_uri"]?.first, let state = request.query["state"]?.first,
+                   let url = URL(string: "\(redirect)?state=\(state)&error=access_denied") {
+                    URLSession.shared.dataTask(with: url) { _, _, _ in }.resume()
+                    return GmailResponse(200)
+                }
+                return consent(request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(google.baseURL))
+            let result = try relay.run("reconnect")
+            #expect(result.status != 0)
+            assertRedacted(result)
+            #expect(result.stdout.contains("Verified the Primary mailbox"))
+            #expect(result.stderr.contains("No grants were saved"))
+            #expect(!google.requests.contains { $0.path == "/enroll-login-pair" })
+        }
+
+        @Test
+        func reconnectRejectsUnconfiguredInstallAndDifferentPairBeforeConsent() throws {
+            let missing = try RelayProcess(["reconnect"]).wait()
+            #expect(missing.status != 0)
+            #expect(missing.stderr.contains("Desktop client"))
+            let google = try FakeGmail(consent)
+            var configuration = RelayConfiguration(google.baseURL)
+            let relay = try RelayCLI(configuration)
+            try relay.success("reconnect")
+            google.clearRequests()
+            configuration.secondaryMailbox = "other@example.test"
+            try configuration.write(to: relay.config)
+            try #expect(relay.run("reconnect").status != 0)
+            #expect(google.requests.isEmpty)
+        }
+
+        @Test(arguments: ["primary", "secondary"])
+        func reconnectReplacesOnlyTheRequestedGrant(_ role: String) throws {
+            let google = try FakeGmail(consent)
+            let relay = try RelayCLI(RelayConfiguration(google.baseURL))
+            let result = try relay.run("reconnect", role)
+            assertRedacted(result)
+            try #expect(result.successful().contains("paused"))
+            let hints = google.requests.compactMap { $0.query["login_hint"]?.first }
+            #expect(hints == [role == "primary" ? primaryEmail : secondaryEmail])
+            let saved = try #require(google.requests.last { $0.path == "/enroll-login-pair" })
+            let grants = try JSONDecoder().decode([String: [String: String]].self, from: saved.body)
+            #expect(Array(grants.keys) == [role])
+            #expect(grants[role]?["refreshToken"] == "private-\(role)")
+        }
+
         @Test
         func disconnectPersistsUntilBothNewGrantsAreSaved() throws {
             let allowSave = TestSignal()
@@ -220,7 +279,7 @@ private func form(_ request: GmailRequest) -> [String: [String]] {
     GmailRequest("POST", "/?" + String(decoding: request.body, as: UTF8.self)).query
 }
 
-private func consent(_ request: GmailRequest) -> GmailResponse {
+func consent(_ request: GmailRequest) -> GmailResponse {
     switch request.path {
         case "/o/oauth2/v2/auth":
             let query = request.query

@@ -8,6 +8,9 @@ enum FixtureApply {
             throw RelayFailure("Apply requires a loopback Gmail fixture.")
         }
         try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
+            guard try !state.status().awaitingApproval else {
+                throw RelayFailure("Renew activation approval after reconnecting before resuming.")
+            }
             try await SyncRun.run(state: state, at: fixture.now) {
                 try await GmailAccess.verify(configuration: configuration)
             } setSecondaryUnread: { mailboxes, messageID, isUnread in

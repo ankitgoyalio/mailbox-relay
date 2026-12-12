@@ -242,6 +242,20 @@ First activation establishes a fresh Primary checkpoint, rebuilds the identity
 index and discards the read-only queue. The next scheduled run can apply later
 eligible changes. Preview mismatches require a separate cleanup decision.
 
+## Reconnect the same mailbox pair
+
+With a configured Desktop client, run `$relay reconnect primary` or
+`$relay reconnect secondary` to replace just that grant. Run `$relay reconnect`
+to authorize both together. Confirm the configured account in each consent
+screen. A canceled or incorrect consent discards the entire request.
+
+After disconnect, reconnect both accounts together or one at a time. The
+LaunchAgent stays idle until both are restored. If a Keychain save was
+interrupted, reconnect both accounts together. Check `status`, wait for a
+successful scheduled authentication, then follow the renewal steps below.
+Keep the matching `reconnectEvidence` values in the authentication and mailbox
+reports. Earlier reports cannot authorize this replacement.
+
 ## Renew approval
 
 After an executable, LaunchAgent or grant change, the existing approval may

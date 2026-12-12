@@ -53,6 +53,7 @@ struct LiveApproval {
 
     let fingerprint: String
     let credentialFingerprint: String
+    let reconnectEvidence: String?
     let observedBoot: String
 
     static func read(_ filename: String) throws -> Data {
@@ -75,6 +76,7 @@ struct LiveApproval {
               let boot = UUID(uuidString: auth.deployment.bootSession),
               mailboxes.checksPassed, mailboxes.environment == "live", mailboxes.fixtureBinding == nil,
               mailboxes.deployment == auth.deployment, mailboxes.observedAt >= auth.observedAt,
+              mailboxes.reconnectEvidence == auth.reconnectEvidence,
               mailboxes.credentialFingerprint == auth.credentialFingerprint,
               digestContextsCovered(
                   local: Set((record.observations.digestContexts ?? [:]).keys),
@@ -85,7 +87,7 @@ struct LiveApproval {
         }
         return Self(
             fingerprint: sha256(data), credentialFingerprint: auth.credentialFingerprint,
-            observedBoot: boot.uuidString
+            reconnectEvidence: auth.reconnectEvidence, observedBoot: boot.uuidString
         )
     }
 

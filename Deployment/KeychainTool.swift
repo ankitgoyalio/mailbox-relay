@@ -8,11 +8,6 @@ import Security
 // Build separately from the relay. This executable must not be on either item's ACL.
 @main
 enum KeychainTool {
-    private struct Enrollment: Decodable {
-        let primary: [String: String]
-        let secondary: [String: String]
-    }
-
     private enum Failure: Error {
         case usage, input
     }
@@ -54,16 +49,21 @@ enum KeychainTool {
             data.append(chunk)
             guard data.count <= 16384 else { throw Failure.input }
         }
-        guard let pair = try? JSONDecoder().decode(Enrollment.self, from: data),
-              pair.primary["refreshToken"] != pair.secondary["refreshToken"] else { throw Failure.input }
-        let primary = try enroll(account: "primary", credential: pair.primary, loginExecutable: loginExecutable)
+        guard let grants = try? JSONDecoder().decode([String: [String: String]].self, from: data),
+              !grants.isEmpty, Set(grants.keys).isSubset(of: ["primary", "secondary"]),
+              Set(grants.values.compactMap { $0["refreshToken"] }).count == grants.count else { throw Failure.input }
+        var added: [Data] = []
         do {
-            _ = try enroll(account: "secondary", credential: pair.secondary, loginExecutable: loginExecutable)
+            for (account, credential) in grants {
+                added.append(try enroll(account: account, credential: credential, loginExecutable: loginExecutable))
+            }
         } catch {
-            try LoginKeychain.check(SecItemDelete([kSecValuePersistentRef as String: primary] as CFDictionary))
+            for reference in added {
+                try LoginKeychain.check(SecItemDelete([kSecValuePersistentRef as String: reference] as CFDictionary))
+            }
             throw error
         }
-        print("Enrolled both grants in the login Keychain.")
+        print("Saved grants in the login Keychain.")
     }
 
     private static func enroll(

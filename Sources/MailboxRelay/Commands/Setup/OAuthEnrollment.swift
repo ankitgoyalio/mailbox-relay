@@ -4,6 +4,7 @@ import AppKit
 import CryptoKit
 import Darwin
 import Foundation
+import Security
 
 struct DesktopOAuthClient: Decodable {
     #if !MBRELAY_CONFIGURED
@@ -44,13 +45,16 @@ enum OAuthEnrollment {
         let scope: String
     }
 
-    private struct Credential: Encodable {
+    private struct Credential: Codable {
         let clientID: String
         let clientSecret: String
         let refreshToken: String
     }
 
-    static func runAtLogin(paths: (String, String)?, callbackPort: UInt16) async throws {
+    static func runAtLogin(paths: (String, String)?, callbackPort: UInt16, roles: [MailboxRole]? = nil) async throws {
+        if roles != nil, DesktopOAuthClient.configured == nil {
+            throw RelayFailure("Reconnect requires a build configured with a Desktop client.")
+        }
         print(grantNotice)
         let requirement = RelayFailure("Run login enrollment in an interactive terminal for the installed Homebrew relay.")
         guard isatty(STDIN_FILENO) == 1, isatty(STDOUT_FILENO) == 1 else {
@@ -63,7 +67,8 @@ enum OAuthEnrollment {
             throw requirement
         }
         _ = try LoginDeployment.capture(configuration: configuration, configPath: path)
-        if (try? GmailAccess.enrolledCredentialFingerprint()) != nil {
+        _ = try RelayState.readStatus(configuration: configuration, configPath: path)
+        if roles == nil, (try? GmailAccess.enrolledCredentialFingerprint()) != nil {
             _ = try await GmailAccess.verify(configuration: configuration)
             print("Both login Keychain grants verified.")
             return
@@ -82,11 +87,20 @@ enum OAuthEnrollment {
             }
         }
         let grants = try await collectGrants(
-            primary, secondary, configuration: configuration, callbackPort: callbackPort
+            primary, secondary, configuration: configuration, callbackPort: callbackPort, roles: roles ?? MailboxRole.allCases
         )
         let helper = relay.deletingLastPathComponent().appendingPathComponent(RelayBuild.helperName)
-        try await RelayState.withEnrollment(configuration: configuration, configPath: path) {
-            try saveGrants(grants, helper: helper, relay: relay)
+        try await RelayState.withEnrollment(configuration: configuration, configPath: path, roles: roles) {
+            _ = try LoginDeployment.capture(configuration: configuration, configPath: path)
+            if roles != nil {
+                try replaceGrants(grants, helper: helper, relay: relay)
+            } else {
+                try saveGrants(JSONEncoder().encode(grants), helper: helper, relay: relay)
+            }
+        }
+        if roles != nil {
+            print(nextSteps)
+            return
         }
         _ = try await GmailAccess.verify(configuration: configuration)
         print("Both login Keychain grants verified.")
@@ -101,24 +115,25 @@ enum OAuthEnrollment {
         : "Before approving sync, verify grant durability independently. A missing refresh token lifetime does not prove durability."
 
     private static let saveFailure = RelayFailure("Mailbox Relay could not save both grants. Writes remain paused.")
-    private static let nextSteps = "Writes remain paused until live pairing validation and explicit activation approval."
+    private static let nextSteps = "Writes remain paused until scheduled authentication, live pairing validation and explicit activation approval."
 
     #if DEBUG && !MBRELAY_CONFIGURED
     // Never use installed clients, the login Keychain or a real browser in fixture mode.
-    static func runFixture(configuration: RelayConfiguration, configPath: String) async throws {
+    static func runFixture(configuration: RelayConfiguration, configPath: String, roles: [MailboxRole]? = nil) async throws {
         guard let fixture = configuration.fixture, configuration.runAtLogin != true else {
             throw RelayFailure("Setup with --config requires a loopback fixture.")
         }
         print(grantNotice)
+        if roles != nil { _ = try RelayState.readStatus(configuration: configuration, configPath: configPath) }
         let client = DesktopOAuthClient(projectID: "fixture", clientID: "fixture-client", clientSecret: "fixture-secret")
-        let grants = try await collectGrants(client, client, configuration: configuration, callbackPort: 0)
+        let grants = try await collectGrants(client, client, configuration: configuration, callbackPort: 0, roles: roles ?? MailboxRole.allCases)
         let session = GmailAccess.makeSession()
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: fixture.baseURL.appendingPathComponent("enroll-login-pair"))
         request.httpMethod = "POST"
-        request.httpBody = grants
+        request.httpBody = try JSONEncoder().encode(grants)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        try await RelayState.withEnrollment(configuration: configuration, configPath: configPath) {
+        try await RelayState.withEnrollment(configuration: configuration, configPath: configPath, roles: roles) {
             let (_, response) = try await session.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 204 else {
                 throw saveFailure
@@ -130,30 +145,75 @@ enum OAuthEnrollment {
 
     private static func collectGrants(
         _ primary: DesktopOAuthClient, _ secondary: DesktopOAuthClient,
-        configuration: RelayConfiguration, callbackPort: UInt16
-    ) async throws -> Data {
-        print("Primary mailbox (\(configuration.primaryEmail)): read message metadata and read status (gmail.metadata).")
-        print("Secondary mailbox (\(configuration.secondaryEmail)): update read status on paired messages (gmail.modify).")
-        print("Confirm each account in your browser. Cancel either consent to stop before saving.")
+        configuration: RelayConfiguration, callbackPort: UInt16, roles: [MailboxRole] = MailboxRole.allCases
+    ) async throws -> [String: Credential] {
+        if roles.contains(.primary) {
+            print("Primary mailbox (\(configuration.primaryEmail)): read message metadata and read status (gmail.metadata).")
+        }
+        if roles.contains(.secondary) {
+            print("Secondary mailbox (\(configuration.secondaryEmail)): update read status on paired messages (gmail.modify).")
+        }
+        print("Confirm each account in your browser. Cancel consent to stop before saving.")
         let session = GmailAccess.makeSession()
         defer { session.finishTasksAndInvalidate() }
         do {
-            let primaryGrant = try await authorize(
-                primary, role: .primary, email: configuration.primaryEmail, session: session,
-                callbackPort: callbackPort, fixture: configuration.fixture
-            )
-            let secondaryGrant = try await authorize(
-                secondary, role: .secondary, email: configuration.secondaryEmail, session: session,
-                callbackPort: callbackPort, fixture: configuration.fixture
-            )
-            guard primaryGrant.refreshToken != secondaryGrant.refreshToken else {
+            var grants: [String: Credential] = [:]
+            for role in roles {
+                grants[role.rawValue] = try await authorize(
+                    role == .primary ? primary : secondary, role: role,
+                    email: role == .primary ? configuration.primaryEmail : configuration.secondaryEmail,
+                    session: session, callbackPort: callbackPort, fixture: configuration.fixture
+                )
+            }
+            guard Set(grants.values.map(\.refreshToken)).count == roles.count else {
                 throw RelayFailure("The Primary mailbox and Secondary mailbox require separate refresh tokens.")
             }
-            return try JSONEncoder().encode(["primary": primaryGrant, "secondary": secondaryGrant])
+            return grants
         } catch let failure as RelayFailure {
             throw RelayFailure("\(failure.message) No grants were saved.")
         } catch {
             throw RelayFailure("Could not complete authorization. No grants were saved.")
+        }
+    }
+
+    // Only the signed relay can read existing items. Keep their ACLs intact and
+    // use the separately signed helper only for items that need to be created.
+    private static func replaceGrants(_ grants: [String: Credential], helper: URL, relay: URL) throws {
+        let keychain = try LoginKeychain.openWithoutInteraction()
+        var previous: [String: Data] = [:]
+        var missing: [String: Credential] = [:]
+        for role in MailboxRole.allCases {
+            let account = role.rawValue
+            do {
+                let original = try LoginKeychain.read(account: account, in: keychain)
+                if grants[account] != nil {
+                    previous[account] = original
+                } else {
+                    let retained = try JSONDecoder().decode(Credential.self, from: original)
+                    guard !grants.values.contains(where: { $0.refreshToken == retained.refreshToken }) else {
+                        throw RelayFailure("The mailboxes require separate refresh tokens.")
+                    }
+                }
+            } catch let error as LoginKeychain.Failure where error.status == errSecItemNotFound {
+                missing[account] = grants[account]
+            }
+        }
+        var updated: [String] = []
+        do {
+            for account in previous.keys {
+                try LoginKeychain.update(account: account, data: JSONEncoder().encode(grants[account]), in: keychain)
+                updated.append(account)
+            }
+            if !missing.isEmpty {
+                try saveGrants(JSONEncoder().encode(missing), helper: helper, relay: relay)
+            }
+        } catch {
+            for account in updated {
+                if let original = previous[account] {
+                    try LoginKeychain.update(account: account, data: original, in: keychain)
+                }
+            }
+            throw saveFailure
         }
     }
 

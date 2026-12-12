@@ -6,15 +6,15 @@ enum ScheduledSync {
     static func activate(
         configuration: RelayConfiguration, configPath: String, fixtureEvidencePath: String?
     ) async throws {
-        let fixtureFingerprint: String?
+        let fixtureReport: MailboxValidation.Report?
         if configuration.fixture != nil {
             try requireFixturePaths(configPath)
-            fixtureFingerprint = try checkFixtureEvidence(fixtureEvidencePath, configuration: configuration)
+            fixtureReport = try checkFixtureEvidence(fixtureEvidencePath, configuration: configuration)
         } else {
             guard fixtureEvidencePath == nil else {
                 throw RelayFailure("Fixture evidence cannot authorize live activation.")
             }
-            fixtureFingerprint = nil
+            fixtureReport = nil
         }
 
         let deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
@@ -24,10 +24,16 @@ enum ScheduledSync {
                 throw RelayFailure("History gap. Review recovery-report and approve recovery before activating sync.")
             }
             let liveApproval = try deployment.map(LiveApproval.load(deployment:))
-            guard let fingerprint = fixtureFingerprint ?? liveApproval?.fingerprint else {
+            if status.awaitingApproval {
+                guard let evidence = status.reconnectEvidence,
+                      evidence == (fixtureReport?.reconnectEvidence ?? liveApproval?.reconnectEvidence) else {
+                    throw RelayFailure("Reconnect requires fresh scheduled authentication and mailbox validation before approval.")
+                }
+            }
+            guard let fingerprint = fixtureReport?.fixtureBinding ?? liveApproval?.fingerprint else {
                 throw RelayFailure("Activation requires operator approval.")
             }
-            if status.activation != fingerprint {
+            if status.awaitingApproval || status.activation != fingerprint {
                 if let deployment, let liveApproval, deployment.bootSession != liveApproval.observedBoot {
                     throw RelayFailure("Live approval requires evidence from the current boot session.")
                 }
@@ -45,6 +51,7 @@ enum ScheduledSync {
             } else {
                 try liveApproval?.requireCredentials()
             }
+            if status.awaitingApproval { try state.finishReconnect() }
             try state.status().printReport()
         }
     }
@@ -65,11 +72,13 @@ enum ScheduledSync {
             }
             func verifyReadOnly(pause: String? = nil) async throws {
                 do {
+                    let evidence = status.awaitingApproval ? (status.reconnectEvidence ?? UUID().uuidString) : nil
                     if configuration.fixture != nil {
                         _ = try await GmailAccess.verify(configuration: configuration)
                     } else {
-                        try await LiveDeployment.verify(configuration: configuration, configPath: configPath, log: log)
+                        try await LiveDeployment.verify(configuration: configuration, configPath: configPath, log: log, reconnectEvidence: evidence)
                     }
+                    if let evidence { try state?.recordReconnectEvidence(evidence) }
                     try state?.finishScheduledRun()
                 } catch {
                     try (state ?? createState()).recordScheduledFailure(failureMessage(for: error), rejected: (error as? RejectedGrant)?.role)
@@ -77,12 +86,12 @@ enum ScheduledSync {
                 }
                 if configuration.fixture != nil || pause != nil {
                     var verified = try state?.status() ?? status
-                    verified.pause = pause
+                    if let pause { verified.pause = pause }
                     try printStatus(verified, fixture: configuration.fixture != nil, log: log)
                 }
             }
 
-            guard status.activation != nil, let state else {
+            guard !status.awaitingApproval, status.activation != nil, let state else {
                 try await verifyReadOnly()
                 return
             }
@@ -129,7 +138,7 @@ enum ScheduledSync {
 
     static func status(configuration: RelayConfiguration, configPath: String) throws -> RelayStatus {
         var status = try RelayState.readStatus(configuration: configuration, configPath: configPath)
-        guard !status.disconnected, status.progress.historyGap == nil else { return status }
+        guard !status.disconnected, !status.awaitingApproval, status.progress.historyGap == nil else { return status }
         if status.activation == nil {
             if configuration.fixture == nil { status.pause = "Waiting for operator activation." }
         } else {
@@ -159,7 +168,7 @@ enum ScheduledSync {
         return approval
     }
 
-    private static func checkFixtureEvidence(_ path: String?, configuration: RelayConfiguration) throws -> String {
+    private static func checkFixtureEvidence(_ path: String?, configuration: RelayConfiguration) throws -> MailboxValidation.Report {
         guard let path else {
             throw RelayFailure("Fixture activation requires --fixture-evidence from validate-mailboxes.")
         }
@@ -170,7 +179,7 @@ enum ScheduledSync {
               report.credentialFingerprint == nil, report.fixtureBinding == binding else {
             throw RelayFailure("Activation requires successful validation for this Gmail fixture and mailbox pair.")
         }
-        return binding
+        return report
     }
 
     private static func requireFixturePaths(_ configPath: String) throws {

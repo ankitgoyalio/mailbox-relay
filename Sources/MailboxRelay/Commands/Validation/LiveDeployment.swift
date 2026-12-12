@@ -17,13 +17,14 @@ enum LiveDeployment {
         let consoleAtLoginWindow: Bool
         let verifiedScopes: [String: String]
         let profilesVerified: Bool
+        let reconnectEvidence: String?
         let credentialFingerprint: String
     }
 
     static let scopes = [MailboxRole.primary.rawValue: GmailScope.metadata.rawValue,
                          MailboxRole.secondary.rawValue: GmailScope.modify.rawValue]
 
-    static func verify(configuration: RelayConfiguration, configPath: String, log: OperationalLog? = nil) async throws {
+    static func verify(configuration: RelayConfiguration, configPath: String, log: OperationalLog? = nil, reconnectEvidence: String? = nil) async throws {
         guard let stamp = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath) else {
             throw RelayFailure("Deployment verification requires live Gmail configuration.")
         }
@@ -37,7 +38,7 @@ enum LiveDeployment {
         try printEvidence(Evidence(
             schemaVersion: 2, environment: "live", observedAt: Date(), deployment: stamp,
             processID: getpid(), serviceUID: getuid(), consoleAtLoginWindow: false,
-            verifiedScopes: scopes, profilesVerified: true, credentialFingerprint: fingerprint
+            verifiedScopes: scopes, profilesVerified: true, reconnectEvidence: reconnectEvidence, credentialFingerprint: fingerprint
         ), log: log)
         #endif
     }

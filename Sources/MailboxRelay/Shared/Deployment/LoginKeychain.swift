@@ -78,7 +78,18 @@ enum LoginKeychain {
         return data
     }
 
+    static func update(account: String, data: Data, in keychain: SecKeychain) throws {
+        guard let reference = try reference(account: account, in: keychain) else { throw Failure(status: errSecItemNotFound) }
+        try check(SecItemUpdate([kSecValuePersistentRef as String: reference] as CFDictionary,
+                                [kSecValueData as String: data] as CFDictionary))
+    }
+
     static func remove(account: String, in keychain: SecKeychain) throws {
+        guard let reference = try reference(account: account, in: keychain) else { return }
+        try check(SecItemDelete([kSecValuePersistentRef as String: reference] as CFDictionary))
+    }
+
+    private static func reference(account: String, in keychain: SecKeychain) throws -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -89,10 +100,10 @@ enum LoginKeychain {
         ]
         var reference: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &reference)
-        if status == errSecItemNotFound { return }
+        if status == errSecItemNotFound { return nil }
         try check(status)
         guard let reference = reference as? Data else { throw Failure(status: errSecInvalidItemRef) }
-        try check(SecItemDelete([kSecValuePersistentRef as String: reference] as CFDictionary))
+        return reference
     }
 
     static func check(_ status: OSStatus) throws {
