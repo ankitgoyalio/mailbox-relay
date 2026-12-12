@@ -207,6 +207,18 @@ the private relay directory.
 $relay --config "$config" validate-mailboxes "$relay_dir/validation-plan.json"
 ```
 
+The validator scans both mailboxes in parallel. Each account spaces live
+reads at least 250 ms apart and backs off independently. Progress appears
+on stderr at the start, every 30 seconds and when each scan finishes.
+Only the JSON evidence goes to stdout. Scheduled sync stays quiet.
+
+Each line shows the mailbox role, indexed and reused counts, and the
+average number of new messages indexed per second during this run.
+Remaining counts and time estimates use the Gmail profile total, which can
+change during a scan. A `?` means Gmail omitted the total. The ETA stays
+unknown until the scan has measured throughput and has a usable total.
+Wait for the final report even if the indexed count reaches the estimate.
+
 Require `environment: live` and `passed: true`. Each delivery path must show
 one exact match in each mailbox. The reported history must show read followed
 by unread on the existing example. Review the aggregate mismatch counts and

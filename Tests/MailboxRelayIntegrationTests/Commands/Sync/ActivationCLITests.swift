@@ -1128,7 +1128,7 @@ private class ActivationMailbox: ApplyMailbox {
 }
 
 #if DEBUG && !MBRELAY_CONFIGURED
-private func refreshResponse(_ request: GmailRequest, failure: (String) -> GmailResponse?) -> GmailResponse {
+func refreshResponse(_ request: GmailRequest, failure: (String) -> GmailResponse?) -> GmailResponse {
     let body = String(decoding: request.body, as: UTF8.self).split(separator: "&")
     guard request.method == "POST", body.contains("grant_type=refresh_token"),
           let role = ["primary", "secondary"].first(where: { body.contains("refresh_token=fixture-refresh-\($0)") })
