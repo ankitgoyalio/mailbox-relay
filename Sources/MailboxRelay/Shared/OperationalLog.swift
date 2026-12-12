@@ -21,14 +21,14 @@ struct OperationalLog {
             && info.st_uid == getuid() && info.st_mode & 0o077 == 0
     }
 
-    private func day(_ date: Date) -> String {
+    private static func day(_ date: Date) -> String {
         String(date.ISO8601Format().prefix(10))
     }
 
     func append(_ data: Data, failure: Bool = false) throws {
         let unsafe = RelayFailure("Could not write a private relay log.")
         guard mkdir(directory.path, 0o700) == 0 || errno == EEXIST, privateDirectory else { throw unsafe }
-        let name = "validation." + day(now) + (failure ? ".err" : ".jsonl")
+        let name = "validation." + Self.day(now) + (failure ? ".err" : ".jsonl")
         let descriptor = open(directory.appendingPathComponent(name).path,
                               O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
         guard descriptor >= 0 else { throw unsafe }
@@ -40,7 +40,7 @@ struct OperationalLog {
     }
 
     func rotate() throws {
-        let oldest = day(now.addingTimeInterval(-29 * 86400))
+        let oldest = Self.day(now.addingTimeInterval(-29 * 86400))
         if let legacyDirectory {
             // Compare directory entries because lookup can ignore case on macOS.
             let entries = try FileManager.default.contentsOfDirectory(atPath: legacyDirectory.path)
@@ -50,12 +50,17 @@ struct OperationalLog {
         }
         guard privateDirectory else { return }
         for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) {
-            let parts = name.components(separatedBy: ".")
-            guard parts.count == 3, parts[0] == "validation", ["jsonl", "err"].contains(parts[2]),
-                  parts[1] < oldest, let date = try? Date(parts[1] + "T00:00:00Z", strategy: .iso8601),
-                  day(date) == parts[1] else { continue }
+            guard let date = Self.logDate(name), date < oldest else { continue }
             try removeLog(directory.appendingPathComponent(name))
         }
+    }
+
+    static func logDate(_ name: String) -> String? {
+        let parts = name.components(separatedBy: ".")
+        guard parts.count == 3, parts[0] == "validation", ["jsonl", "err"].contains(parts[2]),
+              let date = try? Date(parts[1] + "T00:00:00Z", strategy: .iso8601),
+              day(date) == parts[1] else { return nil }
+        return parts[1]
     }
 
     private func removeLog(_ url: URL, modifiedBefore cutoff: String? = nil) throws {
@@ -65,7 +70,7 @@ struct OperationalLog {
               info.st_nlink == 1, info.st_uid == getuid() else { return }
         if let cutoff {
             let modified = Date(timeIntervalSince1970: TimeInterval(info.st_mtimespec.tv_sec))
-            guard day(modified) < cutoff else { return }
+            guard Self.day(modified) < cutoff else { return }
         }
         if unlink(path) != 0 && errno != ENOENT {
             throw RelayFailure("Could not remove an expired relay log.")
