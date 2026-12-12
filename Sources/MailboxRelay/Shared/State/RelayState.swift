@@ -12,9 +12,9 @@ struct StateBinding {
     init(configuration: RelayConfiguration) {
         primaryEmail = configuration.primaryEmail.lowercased()
         secondaryEmail = configuration.secondaryEmail.lowercased()
-        service = configuration.fixture.map {
+        service = RelayBuild.environment + ":" + (configuration.fixture.map {
             "fixture:\($0.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")))"
-        } ?? "live:login"
+        } ?? "live:login")
         // Grant rotation invalidates fixture evidence, while the SQLite binding stays with the mailbox pair.
         if let fixture = configuration.fixture {
             let fields = [primaryEmail, secondaryEmail, service, fixture.primary?.accessToken ?? "", fixture.secondary?.accessToken ?? ""]
@@ -59,6 +59,7 @@ struct RelayStatus {
         else if pause != nil { "Paused" }
         else if progress.checkpoint != nil { "Ready" }
         else { "Awaiting first poll" }
+        print("Environment: \(RelayBuild.environment)")
         print("Health: \(health)")
         print("Activation: \(activation == nil ? "inactive" : "active")")
         if let pause { print("Pause: \(pause)") }
@@ -99,7 +100,7 @@ struct RelayState {
         configuration: RelayConfiguration, configPath: String,
         operation: (_ existingState: Self?, _ createState: () throws -> Self) async throws -> Value
     ) async throws -> Value {
-        let file = stateURL(configuration: configuration, configPath: configPath)
+        let file = try stateURL(configuration: configuration, configPath: configPath)
         let lock = try openPrivateFile(file.path + ".lock")
         defer { close(lock) }
         while flock(lock, LOCK_EX) != 0 {
@@ -135,9 +136,10 @@ struct RelayState {
     }
 
     static func readStatus(configuration: RelayConfiguration, configPath: String) throws -> RelayStatus {
-        let file = stateURL(configuration: configuration, configPath: configPath)
+        let file = try stateURL(configuration: configuration, configPath: configPath)
         let empty = RelayStatus(progress: .empty, pending: [])
         guard FileManager.default.fileExists(atPath: file.path) else { return empty }
+        close(try openPrivateFile(file.path, readOnly: true))
         let state = try Self(database: SQLiteDatabase(path: file.path, readOnly: true))
         return try state.database.transaction {
             guard try state.schemaVersion() != "0" else { return empty }
@@ -387,7 +389,11 @@ struct RelayState {
         date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
     }
 
-    private static func stateURL(configuration: RelayConfiguration, configPath: String) -> URL {
+    private static func stateURL(configuration: RelayConfiguration, configPath: String) throws -> URL {
+        if configuration.fixture == nil {
+            try LoginDeployment.requireConfiguration(configuration, path: configPath)
+            return URL(fileURLWithPath: configPath).appendingPathExtension("sqlite3")
+        }
         let config = URL(fileURLWithPath: configPath).standardizedFileURL.resolvingSymlinksInPath()
         let file = if let path = configuration.statePath {
             URL(fileURLWithPath: path, relativeTo: config.deletingLastPathComponent()).absoluteURL
@@ -396,12 +402,17 @@ struct RelayState {
         }
         // Resolve the parent even when the database has not been created yet.
         let standardized = file.standardizedFileURL
-        return standardized.deletingLastPathComponent().resolvingSymlinksInPath()
-            .appendingPathComponent(standardized.lastPathComponent).resolvingSymlinksInPath()
+        let resolved = standardized.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(standardized.lastPathComponent)
+        guard !LoginDeployment.isInstalledPath(resolved) else {
+            throw RelayFailure("Fixture state must be outside installed relay directories.")
+        }
+        return resolved
     }
 
-    private static func openPrivateFile(_ path: String) throws -> Int32 {
-        let descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, S_IRUSR | S_IWUSR)
+    private static func openPrivateFile(_ path: String, readOnly: Bool = false) throws -> Int32 {
+        let access = readOnly ? O_RDONLY : O_RDWR | O_CREAT
+        let descriptor = open(path, access | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, S_IRUSR | S_IWUSR)
         guard descriptor >= 0 else {
             throw RelayFailure("Could not open relay state files. Check the state path and permissions.")
         }

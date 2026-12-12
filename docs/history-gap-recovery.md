@@ -6,21 +6,21 @@ Pending updates still recorded. Use `status` to see the pause and
 current Read-status mismatch preview.
 
 ```sh
-mailbox-relay --config relay.json status
-mailbox-relay --config relay.json recovery-report
+mbrelay --config relay.json status
+mbrelay --config relay.json recovery-report
 ```
 
 For a loopback fixture, run this command to approve starting at a fresh checkpoint.
 
 ```sh
-mailbox-relay --config relay.json recover --approve
+mbrelay --config relay.json recover --approve
 ```
 
 For Homebrew, review the live report as the signed-in desktop account.
 
 ```fish
 set relay_dir "$HOME/Library/Application Support/MailboxRelay"
-mailbox-relay --config "$relay_dir/relay.json" recovery-report
+mbrelay --config "$relay_dir/relay.json" recovery-report
 shasum -a 256 "$relay_dir/relay.json"
 ```
 
@@ -32,7 +32,7 @@ into the string fields `historyGap` and `expiredCheckpoint`.
 
 ```fish
 chmod 600 "$relay_dir/recovery-approval.json"
-mailbox-relay --config "$relay_dir/relay.json" recover --approve
+mbrelay --config "$relay_dir/relay.json" recover --approve
 ```
 
 Recovery records the retired updates and the fresh Primary mailbox checkpoint
