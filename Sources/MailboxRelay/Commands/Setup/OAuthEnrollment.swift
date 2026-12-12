@@ -51,12 +51,15 @@ enum OAuthEnrollment {
     }
 
     static func runAtLogin(paths: (String, String)?, callbackPort: UInt16) async throws {
+        let requirement = RelayFailure("Run login enrollment in an interactive terminal for the installed Homebrew relay.")
+        guard isatty(STDIN_FILENO) == 1, isatty(STDOUT_FILENO) == 1 else {
+            throw requirement
+        }
         let path = LoginDeployment.configPath
         let configuration = try RelayConfiguration.load(from: path)
         guard configuration.runAtLogin == true, configuration.fixture == nil,
-              isatty(STDIN_FILENO) == 1, isatty(STDOUT_FILENO) == 1,
               let relay = Bundle.main.executableURL?.resolvingSymlinksInPath() else {
-            throw RelayFailure("Run login enrollment in an interactive terminal for the installed Homebrew relay.")
+            throw requirement
         }
         _ = try LoginDeployment.capture(configuration: configuration, configPath: path)
         if (try? GmailAccess.enrolledCredentialFingerprint()) != nil {
