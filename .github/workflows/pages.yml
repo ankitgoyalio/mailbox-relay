@@ -1,0 +1,57 @@
+name: Mailbox Relay website
+
+on:
+  pull_request:
+    paths: ['website/**', 'brand/**', '.github/workflows/pages.yml']
+  push:
+    branches: [main]
+    paths: ['website/**', 'brand/**', '.github/workflows/pages.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test the public files
+        run: |
+          python3 website/build.py
+          python3 website/check.py
+          python3 -m venv .build/site-env
+          .build/site-env/bin/pip install playwright==1.66.0
+          .build/site-env/bin/python website/test_site.py
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          path: .build/pages
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.MBRELAY_PAGES_VERIFIED == 'true'
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency: mailbox-relay-pages
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Require the verified HTTPS site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pages" |
+            jq -e '.build_type == "workflow" and .cname == "mbrelay.ankitgoyal.io" and .https_enforced'
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Check public pages and assets over HTTPS
+        run: |
+          for path in '' setup.html privacy.html terms.html mark.svg favicon.png site.css; do
+            test "$(curl -fsS --retry 3 -o /dev/null -w '%{http_code}' "https://mbrelay.ankitgoyal.io/$path")" = 200
+          done
