@@ -1,0 +1,3 @@
+interface:
+  display_name: "Write PR Message"
+  short_description: "Open pull requests or update their title and description"

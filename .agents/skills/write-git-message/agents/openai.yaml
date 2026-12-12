@@ -1,0 +1,3 @@
+interface:
+  display_name: "Write Git Message"
+  short_description: "Write Git commit messages and create commits"
