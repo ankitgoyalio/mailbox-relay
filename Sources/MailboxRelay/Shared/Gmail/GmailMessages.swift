@@ -86,9 +86,9 @@ enum MessageIdentityHeader: Sendable {
     case valid(MessageIdentity)
 }
 
-struct GmailMessageMetadata: Decodable, Sendable {
-    private struct Payload: Decodable {
-        struct Header: Decodable {
+struct GmailMessageMetadata: Codable, Sendable {
+    private struct Payload: Codable {
+        struct Header: Codable {
             let name: String
             let value: String
         }
@@ -122,6 +122,7 @@ private struct GmailMessagePage: Decodable {
     }
 
     let messages: [Entry]?
+    let resultSizeEstimate: Int?
     let nextPageToken: String?
 }
 
@@ -144,13 +145,41 @@ extension GmailClient {
         }
     }
 
-    func mailboxInventory() async throws -> [GmailMessageMetadata] {
-        try await metadataForListedMessages(concurrent: true)
+    func mailboxInventory(progress: InventoryProgress? = nil) async throws -> [GmailMessageMetadata] {
+        if let inventoryCache {
+            return try await inventoryCache.load(client: self, progress: progress)
+        }
+        return try await metadataForListedMessages(concurrent: true, progress: progress)
+    }
+
+    func inventoryPage(pageToken: String?) async throws -> (messages: [GmailMessageMetadata], nextPageToken: String?) {
+        var query = [
+            URLQueryItem(name: "includeSpamTrash", value: "true"),
+            URLQueryItem(name: "maxResults", value: "100"),
+            URLQueryItem(name: "fields", value: "messages(id),nextPageToken,resultSizeEstimate")
+        ]
+        if let pageToken { query.append(URLQueryItem(name: "pageToken", value: pageToken)) }
+        let page: GmailMessagePage = try await get("messages", query: query)
+        let emptyMailbox = pageToken == nil && page.nextPageToken == nil
+            && (page.resultSizeEstimate == 0 || (page.messages != nil && page.resultSizeEstimate == nil))
+        guard page.messages?.isEmpty == false || emptyMailbox else {
+            throw RelayFailure("Gmail returned an incomplete inventory page for the \(role.name).")
+        }
+        let messages = try await mapGmailReads(page.messages ?? []) { entry in
+            guard let message = try await messageMetadata(id: entry.id) else {
+                throw RelayFailure("Incomplete Gmail inventory for the \(role.name). Retry the scan.")
+            }
+            return message
+        }
+        return (messages, page.nextPageToken)
     }
 
     func exactMatches(for identity: MessageIdentity) async throws -> [GmailMessageMetadata] {
         guard role == .secondary else {
             throw RelayFailure("Message-ID search requires the Secondary mailbox grant.")
+        }
+        if identity.gmailSearch == nil, let inventoryCache {
+            return try await inventoryCache.load(client: self, matching: identity)
         }
         let candidates = try await metadataForListedMessages(search: identity.gmailSearch)
         return candidates.filter { candidate in
@@ -160,7 +189,7 @@ extension GmailClient {
     }
 
     private func metadataForListedMessages(
-        search: String? = nil, concurrent: Bool = false
+        search: String? = nil, concurrent: Bool = false, progress: InventoryProgress? = nil
     ) async throws -> [GmailMessageMetadata] {
         var query = [
             URLQueryItem(name: "includeSpamTrash", value: "true"),
@@ -189,6 +218,7 @@ extension GmailClient {
             if concurrent {
                 let fetched = try await mapGmailReads(ids) { try await messageMetadata(id: $0) }
                 messages.append(contentsOf: fetched.compactMap { $0 })
+                await progress?(messages.count, 0)
             } else {
                 for id in ids {
                     if let message = try await messageMetadata(id: id) {

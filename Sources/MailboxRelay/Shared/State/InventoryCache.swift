@@ -1,0 +1,138 @@
+// InventoryCache.swift
+
+import Darwin
+import Foundation
+
+struct InventoryCache: Sendable {
+    private let path: String
+    private let binding: String
+    private let state: StateBinding
+
+    init(configuration: RelayConfiguration, configPath: String, credentials: String?) throws {
+        path = try RelayState.stateURL(configuration: configuration, configPath: configPath).path
+        state = StateBinding(configuration: configuration)
+        var deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
+        #if DEBUG && !MBRELAY_CONFIGURED
+        if let fixture = configuration.fixture { deployment = fixture.inventoryDeployment }
+        #endif
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let fields = [state.primaryEmail, state.secondaryEmail, state.service, state.fixtureApprovalFingerprint ?? "",
+                      credentials ?? "", try sha256(encoder.encode(deployment?.identity))]
+        binding = sha256(Data(fields.joined(separator: "\0").utf8))
+    }
+
+    func load(
+        client: GmailClient, matching identity: MessageIdentity? = nil,
+        progress: InventoryProgress? = nil
+    ) async throws -> [GmailMessageMetadata] {
+        let file = path + "." + client.role.rawValue + ".inventory"
+        let lock = try RelayState.openPrivateFile(file + ".lock")
+        defer { close(lock) }
+        try RelayState.acquireLock(lock, wait: false)
+        let descriptor = try RelayState.openPrivateFile(file)
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
+            throw RelayFailure("Mailbox inventory requires private storage.")
+        }
+        let db = try SQLiteDatabase(path: file)
+        try db.execute("""
+            CREATE TABLE IF NOT EXISTS scan (binding TEXT NOT NULL, history TEXT NOT NULL, token TEXT);
+            CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, metadata TEXT NOT NULL, identity TEXT);
+            CREATE INDEX IF NOT EXISTS by_identity ON messages(identity);
+            CREATE TABLE IF NOT EXISTS tokens (token TEXT PRIMARY KEY);
+            """)
+        let key = binding + client.role.rawValue
+        func currentHistory() async throws -> String {
+            let profile: GmailProfile = try await client.get("profile")
+            let email = client.role == .primary ? state.primaryEmail : state.secondaryEmail
+            guard profile.emailAddress.lowercased() == email, UInt64(profile.historyId) != nil else {
+                throw RelayFailure("Could not verify the \(client.role.name) inventory profile.")
+            }
+            return profile.historyId
+        }
+        func save(_ messages: [GmailMessageMetadata]) throws {
+            let encoder = JSONEncoder()
+            for message in messages {
+                let identity: String? = if case .valid(let value) = message.identityHeader { value.value } else { nil }
+                try db.run("INSERT OR REPLACE INTO messages VALUES (?, ?, ?)", [
+                    message.id, String(decoding: try encoder.encode(message), as: UTF8.self), identity
+                ])
+            }
+        }
+        var current = try await currentHistory()
+        var history = current
+        let saved = try db.query("SELECT history, token FROM scan WHERE binding = ?", [key]) { ($0.text(0), $0.text(1)) }.first
+        var token = saved?.1
+        if let anchor = saved?.0 {
+            history = anchor
+        } else {
+            try db.execute("DELETE FROM scan; DELETE FROM messages; DELETE FROM tokens")
+        }
+        let reused = try count(db)
+        await progress?(reused, reused)
+        if token != nil || saved == nil {
+            repeat {
+                let page: (messages: [GmailMessageMetadata], nextPageToken: String?)
+                do {
+                    page = try await client.inventoryPage(pageToken: token)
+                } catch let error as GmailHTTPError where token != nil && [400, 404, 410].contains(error.statusCode) {
+                    try db.execute("DELETE FROM scan")
+                    throw error
+                }
+                token = page.nextPageToken
+                if let token, try token.isEmpty || (db.query("SELECT 1 FROM tokens WHERE token = ?", [token]) { _ in true }).first != nil {
+                    try db.execute("DELETE FROM scan")
+                    throw RelayFailure("Invalid Gmail inventory page token.")
+                }
+                try db.transaction {
+                    if let token {
+                        try db.run("INSERT INTO tokens VALUES (?)", [token])
+                    }
+                    try save(page.messages)
+                    try db.execute("DELETE FROM scan")
+                    try db.run("INSERT INTO scan VALUES (?, ?, ?)", [key, history, token])
+                }
+                await progress?(try count(db), reused)
+            } while token != nil
+            current = try await currentHistory()
+        }
+        // The scan anchor predates the first page, even when a different process
+        // completed it. Re-read changed metadata, including non-UNREAD labels.
+        while current != history {
+            let changes: (history: String, refresh: [String], deleted: Set<String>)
+            do {
+                changes = try await client.inventoryChanges(after: history)
+            } catch is GmailHistoryExpired {
+                try db.execute("DELETE FROM scan")
+                throw RelayFailure("Expired \(client.role.name) inventory history. Retry to rebuild the inventory.")
+            }
+            guard let end = UInt64(changes.history), let observed = UInt64(current), end >= observed,
+                  let start = UInt64(history), end > start else {
+                throw RelayFailure("Incomplete history for the \(client.role.name) inventory.")
+            }
+            let updated = try await mapGmailReads(changes.refresh) { id in
+                guard let message = try await client.messageMetadata(id: id) else {
+                    throw RelayFailure("Incomplete metadata for the \(client.role.name) inventory.")
+                }
+                return message
+            }
+            try db.transaction {
+                for id in changes.deleted { try db.run("DELETE FROM messages WHERE id = ?", [id]) }
+                try save(updated)
+                try db.run("UPDATE scan SET history = ?", [changes.history])
+            }
+            history = changes.history
+            current = try await currentHistory()
+        }
+        let sql = "SELECT metadata FROM messages" + (identity == nil ? "" : " WHERE identity = ?")
+        return try db.query(sql, identity.map { [$0.value] } ?? []) { row in
+            try JSONDecoder().decode(GmailMessageMetadata.self, from: Data((row.text(0) ?? "").utf8))
+        }
+    }
+
+    private func count(_ db: SQLiteDatabase) throws -> Int {
+        try db.query("SELECT count(*) FROM messages") { Int($0.text(0) ?? "") ?? 0 }.first ?? 0
+    }
+}

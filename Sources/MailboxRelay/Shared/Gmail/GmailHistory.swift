@@ -32,6 +32,7 @@ private struct GmailHistoryRecord: Decodable {
     }
 
     let id: String
+    let messages: [MessageEvent.Message]?
     let messagesAdded: [MessageEvent]?
     let messagesDeleted: [MessageEvent]?
     let labelsAdded: [MessageEvent]?
@@ -59,11 +60,36 @@ private struct GmailHistoryRecord: Decodable {
 
 extension GmailClient {
     func primaryHistory(after checkpoint: String) async throws -> PrimaryHistoryBatch {
-        guard role == .primary, var lastRecordID = UInt64(checkpoint) else {
-            throw RelayFailure("Invalid Primary mailbox history checkpoint.")
-        }
-
+        guard role == .primary else { throw RelayFailure("Primary history requires the Primary mailbox.") }
         var changes: [PrimaryHistoryChange] = []
+        let finalID = try await readHistory(after: checkpoint) { record in
+            changes.append(contentsOf: try record.changes())
+        }
+        return PrimaryHistoryBatch(checkpoint: finalID, changes: changes)
+    }
+
+    func inventoryChanges(after checkpoint: String) async throws -> (history: String, refresh: [String], deleted: Set<String>) {
+        var changed: Set<String> = []
+        var deleted: Set<String> = []
+        let history = try await readHistory(after: checkpoint) { record in
+            let events = [record.messagesAdded, record.labelsAdded, record.labelsRemoved].compactMap { $0 }.joined()
+            guard !events.isEmpty || record.messages?.isEmpty == false || record.messagesDeleted?.isEmpty == false else {
+                throw RelayFailure("Gmail returned an incomplete \(role.name) inventory history record.")
+            }
+            changed.formUnion(events.map(\.message.id))
+            changed.formUnion((record.messages ?? []).map(\.id))
+            deleted.formUnion((record.messagesDeleted ?? []).map(\.message.id))
+        }
+        guard !changed.isEmpty || !deleted.isEmpty else {
+            throw RelayFailure("Gmail returned no changes for an advanced \(role.name) inventory history ID.")
+        }
+        return (history, changed.subtracting(deleted).sorted(), deleted)
+    }
+
+    private func readHistory(after checkpoint: String, visit: (GmailHistoryRecord) throws -> Void) async throws -> String {
+        guard var lastRecordID = UInt64(checkpoint) else {
+            throw RelayFailure("Invalid \(role.name) history checkpoint.")
+        }
         var seenPageTokens: Set<String> = []
         var pageToken: String?
         while true {
@@ -72,12 +98,12 @@ extension GmailClient {
                 URLQueryItem(name: "maxResults", value: "500"),
                 URLQueryItem(
                     name: "fields",
-                    value: "historyId,nextPageToken,history(id,messagesAdded(message(id)),messagesDeleted(message(id)),labelsAdded(message(id),labelIds),labelsRemoved(message(id),labelIds))"
+                    value: "historyId,nextPageToken,history(id,messages(id),messagesAdded(message(id)),messagesDeleted(message(id)),labelsAdded(message(id),labelIds),labelsRemoved(message(id),labelIds))"
                 )
             ]
             if let pageToken {
                 guard seenPageTokens.insert(pageToken).inserted else {
-                    throw RelayFailure("Gmail repeated a Primary mailbox history page token.")
+                    throw RelayFailure("Gmail repeated a \(role.name) history page token.")
                 }
                 query.append(URLQueryItem(name: "pageToken", value: pageToken))
             }
@@ -90,16 +116,16 @@ extension GmailClient {
             }
             for record in page.history ?? [] {
                 guard let recordID = UInt64(record.id), recordID > lastRecordID else {
-                    throw RelayFailure("Gmail returned Primary mailbox history out of order.")
+                    throw RelayFailure("Gmail returned \(role.name) history out of order.")
                 }
                 lastRecordID = recordID
-                changes.append(contentsOf: try record.changes())
+                try visit(record)
             }
             guard let nextPageToken = page.nextPageToken else {
                 guard let finalID = UInt64(page.historyId), finalID >= lastRecordID else {
-                    throw RelayFailure("Gmail returned an invalid Primary mailbox history checkpoint.")
+                    throw RelayFailure("Gmail returned an invalid \(role.name) history checkpoint.")
                 }
-                return PrimaryHistoryBatch(checkpoint: page.historyId, changes: changes)
+                return page.historyId
             }
             pageToken = nextPageToken
         }

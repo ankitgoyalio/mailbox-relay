@@ -12,9 +12,9 @@ struct StateBinding {
     init(configuration: RelayConfiguration) {
         primaryEmail = configuration.primaryEmail.lowercased()
         secondaryEmail = configuration.secondaryEmail.lowercased()
-        service = configuration.fixture.map {
+        service = RelayBuild.environment + ":" + (configuration.fixture.map {
             "fixture:\($0.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")))"
-        } ?? "live:login"
+        } ?? "live:login")
         // Grant rotation invalidates fixture evidence, while the SQLite binding stays with the mailbox pair.
         if let fixture = configuration.fixture {
             let fields = [primaryEmail, secondaryEmail, service, fixture.primary?.accessToken ?? "", fixture.secondary?.accessToken ?? ""]
@@ -51,17 +51,43 @@ struct RelayStatus {
     var unmatched = 0
     var activation: String? = nil
     var pause: String? = nil
+    var rejectedGrant: MailboxRole? = nil
     var scheduledFailure: String? = nil
+    var awaitingApproval = false
+    var reconnectEvidence: String?
+    enum Connection {
+        case connected, interrupted, removing, disconnected, reconnecting(MailboxRole)
+    }
+    var connection = Connection.connected
+    var blocksSync: Bool {
+        if case .connected = connection { return false }
+        return true
+    }
 
     func printReport() {
-        let health = if progress.historyGap != nil { "History gap" }
-        else if scheduledFailure != nil { "Failed" }
-        else if pause != nil { "Paused" }
-        else if progress.checkpoint != nil { "Ready" }
-        else { "Awaiting first poll" }
+        let health: String
+        switch connection {
+            case .interrupted: health = "Paused"
+
+            case .removing: health = "Disconnecting"
+
+            case .disconnected: health = "Disconnected"
+
+            case .reconnecting: health = "Reconnecting"
+
+            case .connected:
+                health = if progress.historyGap != nil { "History gap" }
+                else if rejectedGrant != nil { "Paused" }
+                else if scheduledFailure != nil { "Failed" }
+                else if pause != nil { "Paused" }
+                else if progress.checkpoint != nil { "Ready" }
+                else { "Awaiting first poll" }
+        }
+        print("Environment: \(RelayBuild.environment)")
         print("Health: \(health)")
-        print("Activation: \(activation == nil ? "inactive" : "active")")
+        print("Activation: \(blocksSync || awaitingApproval || activation == nil ? "inactive" : "active")")
         if let pause { print("Pause: \(pause)") }
+        if let rejectedGrant { print("Pause: \(RejectedGrant(role: rejectedGrant).localizedDescription)") }
         if let scheduledFailure { print("Scheduled sync failure: \(scheduledFailure)") }
         print("Checkpoint: \(progress.checkpoint ?? "none")")
         print("Last successful run: \(progress.lastSuccessfulRun ?? "none")")
@@ -91,7 +117,10 @@ struct RelayState {
         operation: (Self) async throws -> Value
     ) async throws -> Value {
         try await withStateLock(configuration: configuration, configPath: configPath) { state, createState in
-            try await operation(state ?? createState())
+            if try state?.status().blocksSync == true {
+                throw RelayFailure("Finish disconnect or reconnect before resuming.")
+            }
+            return try await operation(state ?? createState())
         }
     }
 
@@ -99,11 +128,15 @@ struct RelayState {
         configuration: RelayConfiguration, configPath: String,
         operation: (_ existingState: Self?, _ createState: () throws -> Self) async throws -> Value
     ) async throws -> Value {
-        let file = stateURL(configuration: configuration, configPath: configPath)
+        let file = try stateURL(configuration: configuration, configPath: configPath)
         let lock = try openPrivateFile(file.path + ".lock")
         defer { close(lock) }
-        while flock(lock, LOCK_EX) != 0 {
-            guard errno == EINTR else { throw RelayFailure("Could not lock relay state.") }
+        try acquireLock(lock)
+        if configuration.fixture == nil {
+            guard let data = try? LoginDeployment.readPrivateFile(configPath),
+                  sha256(data) == configuration.sourceFingerprint else {
+                throw RelayFailure("The relay configuration was removed or changed while waiting.")
+            }
         }
 
         // Keep the lock across HTTP requests and independent SQLite transactions.
@@ -112,6 +145,28 @@ struct RelayState {
         }
         let state = FileManager.default.fileExists(atPath: file.path) ? try openDatabase() : nil
         return try await operation(state, openDatabase)
+    }
+
+    static func withIdleRelay(configuration: RelayConfiguration, configPath: String, operation: () throws -> Void) throws {
+        let file = try stateURL(configuration: configuration, configPath: configPath)
+        let lock = try openPrivateFile(file.path + ".lock")
+        defer { close(lock) }
+        try acquireLock(lock, wait: false)
+        try operation()
+    }
+
+    static func acquireLock(_ lock: Int32, wait: Bool = true) throws {
+        while flock(lock, wait ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 {
+            if !wait, errno == EWOULDBLOCK {
+                throw RelayFailure("Relay busy. Check \(RelayBuild.command) status and try again later.")
+            }
+            guard errno == EINTR else { throw RelayFailure("Could not lock relay state.") }
+        }
+
+        // Uninstall unlinks the lock before releasing it. Waiters must not reopen deleted state.
+        var info = stat()
+        guard fstat(lock, &info) == 0, info.st_nlink == 1, info.st_uid == getuid(),
+              info.st_mode & S_IFMT == S_IFREG else { throw RelayFailure("Relay lock removed or unsafe.") }
     }
 
     private static func openState(at file: URL, binding: StateBinding) throws -> Self {
@@ -135,9 +190,10 @@ struct RelayState {
     }
 
     static func readStatus(configuration: RelayConfiguration, configPath: String) throws -> RelayStatus {
-        let file = stateURL(configuration: configuration, configPath: configPath)
+        let file = try stateURL(configuration: configuration, configPath: configPath)
         let empty = RelayStatus(progress: .empty, pending: [])
         guard FileManager.default.fileExists(atPath: file.path) else { return empty }
+        close(try openPrivateFile(file.path, readOnly: true))
         let state = try Self(database: SQLiteDatabase(path: file.path, readOnly: true))
         return try state.database.transaction {
             guard try state.schemaVersion() != "0" else { return empty }
@@ -197,8 +253,32 @@ struct RelayState {
     func status() throws -> RelayStatus {
         var report = try RelayStatus(
             progress: progress(), pending: pendingUpdates(), activation: activation(),
-            scheduledFailure: scheduledFailure()
+            rejectedGrant: rejectedGrant(), scheduledFailure: scheduledFailure()
         )
+        if try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'relay_reconnect'", decode: { _ in true }).isEmpty {
+            report.awaitingApproval = true
+            report.reconnectEvidence = try database.query("SELECT evidence FROM relay_reconnect") { $0.text(0) }.first ?? nil
+            report.pause = report.reconnectEvidence == nil
+                ? "Waiting for scheduled authentication of both mailboxes."
+                : "Review fresh mailbox validation and renew activation approval."
+        }
+        if try enrollmentInterrupted() {
+            report.connection = .interrupted
+            report.pause = "Credential change interrupted. Run \(RelayBuild.command) reconnect for both mailboxes or disconnect."
+        } else if try hasDisconnectProgress() {
+            let missing = try MailboxRole.allCases.filter { try disconnectProgress($0).removed }
+            report.scheduledFailure = nil
+            if missing.count == MailboxRole.allCases.count {
+                report.connection = .disconnected
+                report.pause = "Run \(RelayBuild.command) reconnect to restore both mailboxes."
+            } else if report.awaitingApproval, let role = missing.first {
+                report.connection = .reconnecting(role)
+                report.pause = "Run \(RelayBuild.command) reconnect \(role.rawValue) to restore the \(role.name)."
+            } else {
+                report.connection = .removing
+                report.pause = "Run \(RelayBuild.command) disconnect to finish removing credentials."
+            }
+        }
         guard try !database.query(
             "SELECT 1 FROM sqlite_schema WHERE name = 'apply_outcomes'", decode: { _ in true }
         ).isEmpty else { return report }
@@ -217,7 +297,37 @@ struct RelayState {
         return report
     }
 
-    func recordScheduledFailure(_ message: String) throws {
+    private func rejectedGrant() throws -> MailboxRole? {
+        guard try !database.query(
+            "SELECT 1 FROM sqlite_schema WHERE name = 'rejected_grant'", decode: { _ in true }
+        ).isEmpty else { return nil }
+        return try database.query("SELECT role FROM rejected_grant") {
+            MailboxRole(rawValue: $0.text(0) ?? "")
+        }.first ?? nil
+    }
+
+    func clearRejectedGrant() throws {
+        if try rejectedGrant() != nil { try database.execute("DELETE FROM rejected_grant; DROP TABLE IF EXISTS reconnect_notices") }
+    }
+
+    // A Primary failure can mask an earlier Secondary rejection. Keep the
+    // unresolved mailbox visible without sending its notification twice.
+    private func resolveRejectedGrants(_ replacing: [MailboxRole]) throws {
+        guard let rejected = try rejectedGrant() else { return }
+        if try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'reconnect_notices'", decode: { _ in true }).isEmpty {
+            for role in replacing {
+                try database.run("DELETE FROM reconnect_notices WHERE role = ?", [role.rawValue])
+            }
+            if let remaining = try database.query("SELECT role FROM reconnect_notices", decode: { $0.text(0) }).first {
+                try database.run("UPDATE rejected_grant SET role = ?", [remaining])
+                return
+            }
+        }
+        if replacing.contains(rejected) { try clearRejectedGrant() }
+    }
+
+    // Claim delivery before invoking macOS so a denied or interrupted request cannot repeat on every run.
+    func recordScheduledFailure(_ message: String, rejected: MailboxRole?) throws -> MailboxRole? {
         try database.transaction {
             try database.execute("""
                 CREATE TABLE IF NOT EXISTS scheduled_sync_failure (
@@ -225,15 +335,31 @@ struct RelayState {
                     message TEXT NOT NULL
                 )
                 """)
+            if let rejected {
+                try database.execute("CREATE TABLE IF NOT EXISTS rejected_grant (singleton INTEGER PRIMARY KEY, role TEXT NOT NULL)")
+                try database.run("INSERT OR REPLACE INTO rejected_grant VALUES (1, ?)", [rejected.rawValue])
+                try database.execute("DELETE FROM scheduled_sync_failure")
+                try database.execute("CREATE TABLE IF NOT EXISTS reconnect_notices (role TEXT PRIMARY KEY)")
+                // Scheduled verification refreshes Primary first. A rejected Secondary
+                // therefore confirms Primary recovered, but the reverse is unknown.
+                if rejected == .secondary {
+                    try database.run("DELETE FROM reconnect_notices WHERE role = ?", [MailboxRole.primary.rawValue])
+                }
+                return try database.query(
+                    "INSERT OR IGNORE INTO reconnect_notices VALUES (?) RETURNING role", [rejected.rawValue]
+                ) { _ in rejected }.first
+            }
             try database.run("""
                 INSERT INTO scheduled_sync_failure (singleton, message) VALUES (1, ?)
                 ON CONFLICT (singleton) DO UPDATE SET message = excluded.message
                 """, [message])
+            return nil
         }
     }
 
     func finishScheduledRun(at date: Date? = nil) throws {
         try database.transaction {
+            try clearRejectedGrant()
             if let date { try markSuccessfulRun(at: date) }
             if try scheduledFailure() != nil {
                 try database.execute("DELETE FROM scheduled_sync_failure")
@@ -248,6 +374,110 @@ struct RelayState {
         return try database.query("SELECT message FROM scheduled_sync_failure WHERE singleton = 1") {
             $0.text(0)
         }.first ?? nil
+    }
+
+    // Keep setup and disconnect from replacing or deleting each other's credentials.
+    static func withEnrollment(
+        configuration: RelayConfiguration, configPath: String, roles: [MailboxRole]? = nil,
+        save: () async throws -> Void
+    ) async throws {
+        try await withStateLock(configuration: configuration, configPath: configPath) { existing, createState in
+            let hasProgress = try existing?.hasDisconnectProgress() == true
+            let interrupted = try existing?.enrollmentInterrupted() == true
+            guard roles != nil || hasProgress || interrupted else { return try await save() }
+            let state = try existing ?? createState()
+            let replacing = roles ?? MailboxRole.allCases
+            if replacing.count == 1 {
+                let connection = try state.status().connection
+                switch connection {
+                    case .removing, .interrupted:
+                        throw RelayFailure("Finish disconnect or reconnect both mailboxes after an interrupted credential change.")
+
+                    case .connected, .reconnecting, .disconnected: break
+                }
+            }
+            // Commit a separate marker before crossing the credential-store boundary.
+            // A crash leaves sync blocked without destroying prior removal or approval evidence.
+            try state.database.execute("CREATE TABLE IF NOT EXISTS relay_enrolling (marker INTEGER)")
+            do {
+                try await save()
+            } catch {
+                if !interrupted { try state.database.execute("DROP TABLE relay_enrolling") }
+                throw error
+            }
+            try state.database.transaction {
+                try state.database.execute("""
+                    DROP TABLE relay_enrolling;
+                    CREATE TABLE IF NOT EXISTS relay_reconnect (evidence TEXT);
+                    DELETE FROM relay_reconnect;
+                    INSERT INTO relay_reconnect VALUES (NULL);
+                    """)
+                try state.resolveRejectedGrants(replacing)
+                if hasProgress {
+                    for role in replacing { try state.recordDisconnect(role, removed: false, revoked: false) }
+                    if try MailboxRole.allCases.allSatisfy({ try !state.disconnectProgress($0).removed }) {
+                        try state.database.execute("DROP TABLE relay_disconnect")
+                    }
+                }
+            }
+        }
+    }
+
+    func recordReconnectEvidence(_ evidence: String) throws {
+        try database.run("UPDATE relay_reconnect SET evidence = ?", [evidence])
+    }
+
+    func finishReconnect() throws {
+        try database.execute("DROP TABLE IF EXISTS relay_reconnect")
+    }
+
+    private func enrollmentInterrupted() throws -> Bool {
+        try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'relay_enrolling'") { _ in true }.isEmpty
+    }
+
+    func requireRenewedApproval() throws {
+        guard try !status().awaitingApproval else {
+            throw RelayFailure("Renew activation approval after reconnecting before resuming.")
+        }
+    }
+
+    private func hasDisconnectProgress() throws -> Bool {
+        try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'relay_disconnect'") { _ in true }.isEmpty
+    }
+
+    private func prepareDisconnect() throws {
+        try database.execute("""
+            CREATE TABLE IF NOT EXISTS relay_disconnect (
+                role TEXT PRIMARY KEY, removed INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO relay_disconnect(role) VALUES ('primary'), ('secondary');
+            """)
+        try finishReconnect()
+    }
+
+    func beginDisconnect() throws {
+        try database.transaction {
+            try prepareDisconnect()
+            if try enrollmentInterrupted() {
+                try database.execute("UPDATE relay_disconnect SET removed = 0, revoked = 0; DROP TABLE relay_enrolling")
+            }
+            try clearRejectedGrant()
+            // A renewed approval must reuse the existing index and checkpoint.
+            if try activation() != nil { try renewApproval("disconnected") }
+        }
+    }
+
+    func disconnectProgress(_ role: MailboxRole) throws -> (removed: Bool, revoked: Bool) {
+        let rows = try database.query("SELECT removed, revoked FROM relay_disconnect WHERE role = ?", [role.rawValue]) {
+            ($0.text(0) == "1", $0.text(1) == "1")
+        }
+        guard let progress = rows.first else { throw RelayFailure("Missing disconnect progress.") }
+        return progress
+    }
+
+    func recordDisconnect(_ role: MailboxRole, removed: Bool, revoked: Bool) throws {
+        try database.run("UPDATE relay_disconnect SET removed = ?, revoked = ? WHERE role = ?",
+                         [removed ? "1" : "0", revoked ? "1" : "0", role.rawValue])
     }
 
     func activation() throws -> String? {
@@ -387,7 +617,11 @@ struct RelayState {
         date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
     }
 
-    private static func stateURL(configuration: RelayConfiguration, configPath: String) -> URL {
+    static func stateURL(configuration: RelayConfiguration, configPath: String) throws -> URL {
+        if configuration.fixture == nil {
+            try LoginDeployment.requireConfiguration(configuration, path: configPath)
+            return URL(fileURLWithPath: configPath).appendingPathExtension("sqlite3")
+        }
         let config = URL(fileURLWithPath: configPath).standardizedFileURL.resolvingSymlinksInPath()
         let file = if let path = configuration.statePath {
             URL(fileURLWithPath: path, relativeTo: config.deletingLastPathComponent()).absoluteURL
@@ -396,12 +630,17 @@ struct RelayState {
         }
         // Resolve the parent even when the database has not been created yet.
         let standardized = file.standardizedFileURL
-        return standardized.deletingLastPathComponent().resolvingSymlinksInPath()
-            .appendingPathComponent(standardized.lastPathComponent).resolvingSymlinksInPath()
+        let resolved = standardized.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(standardized.lastPathComponent)
+        guard !LoginDeployment.isInstalledPath(resolved) else {
+            throw RelayFailure("Fixture state must be outside installed relay directories.")
+        }
+        return resolved
     }
 
-    private static func openPrivateFile(_ path: String) throws -> Int32 {
-        let descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, S_IRUSR | S_IWUSR)
+    static func openPrivateFile(_ path: String, readOnly: Bool = false) throws -> Int32 {
+        let access = readOnly ? O_RDONLY : O_RDWR | O_CREAT
+        let descriptor = open(path, access | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, S_IRUSR | S_IWUSR)
         guard descriptor >= 0 else {
             throw RelayFailure("Could not open relay state files. Check the state path and permissions.")
         }

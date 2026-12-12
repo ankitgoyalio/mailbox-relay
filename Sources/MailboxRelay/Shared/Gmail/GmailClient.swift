@@ -62,7 +62,11 @@ struct GmailErrorResponse: Decodable {
 actor GmailReadPacer {
     private let clock = ContinuousClock()
     // A metadata read can cost 20 units against Gmail's 6,000-unit per-minute limit.
-    private let spacing = Duration.milliseconds(250)
+    private let spacing: Duration
+
+    init(spacing: Duration = .milliseconds(250)) {
+        self.spacing = spacing
+    }
     private var next: ContinuousClock.Instant?
     private var pauseUntil: ContinuousClock.Instant?
 
@@ -88,6 +92,7 @@ actor GmailReadPacer {
 struct GmailProfile: Decodable, Sendable {
     let emailAddress: String
     let historyId: String
+    let messagesTotal: Int?
 }
 
 private actor GmailAccessToken {
@@ -119,6 +124,7 @@ private actor GmailAccessToken {
 
 struct GmailClient: Sendable {
     let role: MailboxRole
+    var inventoryCache: InventoryCache?
     private let baseURL: URL
     private let accessToken: GmailAccessToken
     private let session: URLSession
@@ -152,16 +158,15 @@ struct GmailClient: Sendable {
         guard role == .secondary, baseURL.absoluteString == "https://gmail.googleapis.com" else {
             throw RelayFailure("Live sync requires the live Secondary mailbox.")
         }
-        try approval.requireUnchanged()
-        try await setUnread(messageID: messageID, isUnread: isUnread)
+        try await setUnread(messageID: messageID, isUnread: isUnread, approval: approval)
     }
 
-    private func setUnread(messageID: String, isUnread: Bool) async throws {
+    private func setUnread(messageID: String, isUnread: Bool, approval: LiveApproval? = nil) async throws {
         guard !messageID.contains("/") else { throw RelayFailure("Invalid Gmail message identifier.") }
         let key = isUnread ? "addLabelIds" : "removeLabelIds"
         let body = try JSONEncoder().encode([key: ["UNREAD"]])
         let message: GmailMessageMetadata = try await send(
-            "messages/\(messageID)/modify", query: [URLQueryItem(name: "fields", value: "id")], body: body
+            "messages/\(messageID)/modify", query: [URLQueryItem(name: "fields", value: "id")], body: body, approval: approval
         )
         guard message.id == messageID else {
             throw RelayFailure("Gmail returned a label update for an unexpected Secondary mailbox message.")
@@ -169,7 +174,7 @@ struct GmailClient: Sendable {
     }
 
     private func send<Value: Decodable>(
-        _ path: String, query: [URLQueryItem], body: Data? = nil
+        _ path: String, query: [URLQueryItem], body: Data? = nil, approval: LiveApproval? = nil
     ) async throws -> Value {
         let segments = path.split(separator: "/", omittingEmptySubsequences: false)
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~")
@@ -206,7 +211,7 @@ struct GmailClient: Sendable {
                     "messages.modify"
                 } else { nil }
         }
-        let data = try await authorizedResponse(for: request, operation: operation)
+        let data = try await authorizedResponse(for: request, operation: operation, approval: approval)
         do {
             return try JSONDecoder().decode(Value.self, from: data)
         } catch {
@@ -214,7 +219,7 @@ struct GmailClient: Sendable {
         }
     }
 
-    private func authorizedResponse(for request: URLRequest, operation: String?) async throws -> Data {
+    private func authorizedResponse(for request: URLRequest, operation: String?, approval: LiveApproval?) async throws -> Data {
         var request = request
         let read = request.httpMethod == "GET"
         let pacer = read ? readPacer : nil
@@ -224,9 +229,19 @@ struct GmailClient: Sendable {
             try await pacer?.waitForSlot()
             let token = try await accessToken.current()
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-            let (data, http) = try await response(for: request)
+            try approval?.requireUnchanged()
+            let data: Data
+            let http: HTTPURLResponse
+            do {
+                (data, http) = try await response(for: request)
+            } catch let failure as GoogleRequestFailure {
+                guard let pacer, retries < 2 else { throw failure }
+                await pacer.pause(seconds: 1 << retries)
+                retries += 1
+                continue
+            }
             if (200..<300).contains(http.statusCode), http.statusCode != 204 { return data }
-            if read, http.statusCode == 401, !refreshed,
+            if http.statusCode == 401, !refreshed,
                try await accessToken.renew(rejected: token) != nil {
                 refreshed = true
                 continue
@@ -256,7 +271,8 @@ struct GmailClient: Sendable {
         do {
             (data, response) = try await session.data(for: request)
         } catch {
-            throw RelayFailure("Could not reach Gmail for the \(role.name). Check the connection and try again.")
+            try Task.checkCancellation()
+            throw GoogleRequestFailure.unreachable("Gmail", role)
         }
         guard let http = response as? HTTPURLResponse else {
             throw RelayFailure("Invalid Gmail response for the \(role.name).")
@@ -287,14 +303,22 @@ struct VerifiedMailboxes: Sendable {
 
 enum GmailAccess {
     static func verify(
-        configuration: RelayConfiguration, expectedCredentialFingerprint: String? = nil
+        configuration: RelayConfiguration, expectedCredentialFingerprint: String? = nil, inventoryConfigPath: String? = nil
     ) async throws -> VerifiedMailboxes {
         let provider: any GmailGrantProvider
         let baseURL: URL
         let session = makeSession()
         let credentialFingerprint: String?
         if let fixture = configuration.fixture {
+            #if DEBUG && !MBRELAY_CONFIGURED
+            if fixture.refresh {
+                provider = GoogleRefresh(fixture: fixture, session: session)
+            } else {
+                provider = fixture
+            }
+            #else
             provider = fixture
+            #endif
             baseURL = fixture.baseURL
             credentialFingerprint = nil
         } else {
@@ -313,12 +337,15 @@ enum GmailAccess {
             throw RelayFailure("The Primary mailbox and Secondary mailbox require separate Gmail grants.")
         }
 
-        let pacer = configuration.fixture == nil ? GmailReadPacer() : nil
-        let primary = client(
-            .primary, grant: primaryGrant, baseURL: baseURL, session: session, provider: provider, pacer: pacer
+        func accountPacer() -> GmailReadPacer? {
+            guard provider is GoogleRefresh else { return nil }
+            return GmailReadPacer(spacing: configuration.fixture == nil ? .milliseconds(250) : .zero)
+        }
+        var primary = client(
+            .primary, grant: primaryGrant, baseURL: baseURL, session: session, provider: provider, pacer: accountPacer()
         )
-        let secondary = client(
-            .secondary, grant: secondaryGrant, baseURL: baseURL, session: session, provider: provider, pacer: pacer
+        var secondary = client(
+            .secondary, grant: secondaryGrant, baseURL: baseURL, session: session, provider: provider, pacer: accountPacer()
         )
         let primaryProfile = try await profile(for: primary)
         let secondaryProfile = try await profile(for: secondary)
@@ -328,6 +355,11 @@ enum GmailAccess {
         }
         try checkProfile(primaryProfile, role: .primary, configuration: configuration)
         try checkProfile(secondaryProfile, role: .secondary, configuration: configuration)
+        if let inventoryConfigPath {
+            let cache = try InventoryCache(configuration: configuration, configPath: inventoryConfigPath, credentials: credentialFingerprint)
+            primary.inventoryCache = cache
+            secondary.inventoryCache = cache
+        }
         return VerifiedMailboxes(
             primary: primary, secondary: secondary,
             primaryProfile: primaryProfile, secondaryProfile: secondaryProfile,
@@ -373,9 +405,9 @@ enum GmailAccess {
         return grant
     }
 
-    static func verifyEnrollment(_ grant: GmailGrant, role: MailboxRole, email: String, session: URLSession) async throws {
+    static func verifyEnrollment(_ grant: GmailGrant, role: MailboxRole, email: String, session: URLSession, baseURL: URL) async throws {
         try checkGrant(grant, for: role)
-        let client = GmailClient(role: role, baseURL: URL(string: "https://gmail.googleapis.com")!, grant: grant, session: session)
+        let client = GmailClient(role: role, baseURL: baseURL, grant: grant, session: session)
         guard matches(try await profile(for: client), email: email) else {
             throw RelayFailure("The \(role.name) grant does not match the account entered in setup.")
         }
@@ -394,7 +426,7 @@ enum GmailAccess {
     private static func profile(for client: GmailClient) async throws -> GmailProfile {
         do {
             return try await client.get("profile")
-        } catch let error as GmailHTTPError where error.statusCode == 401 || error.statusCode == 403 {
+        } catch let error as GmailHTTPError where error.statusCode == 401 {
             throw RelayFailure("Gmail rejected the \(client.role.name) grant (HTTP \(error.statusCode)). Check its authorization and \(client.role.scope.name) scope.")
         }
     }

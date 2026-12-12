@@ -1,0 +1,32 @@
+<section class="hero">
+  <div>
+    <p class="eyebrow">Gmail for macOS</p>
+    <h1>Read it once.</h1>
+    <p class="lead">Mark an email read or unread in your Primary Gmail mailbox.
+    Mailbox Relay makes the same change to its matching copy in your Secondary mailbox.</p>
+  </div>
+  <figure aria-label="Example of a read-status change">
+    <div>Primary mailbox <strong>Marked read</strong></div>
+    <span aria-hidden="true">↓</span>
+    <div>Secondary mailbox <strong>Now read</strong></div>
+  </figure>
+</section>
+<p class="notice">The official Homebrew release of <code>mbrelay</code> is not yet available.
+It awaits Google approval of the branding and both Gmail permissions.</p>
+<section class="details">
+  <div>
+    <h2>One-way sync</h2>
+    <p>Only new changes travel from Primary to Secondary. Reading a copy in
+    Secondary won’t affect Primary. Old differences stay as they are.</p>
+  </div>
+  <div>
+    <h2>One match</h2>
+    <p>The relay checks the Message-ID header for exactly one copy in each
+    mailbox. It skips ambiguous matches, spam and trash.</p>
+  </div>
+  <div>
+    <h2>On your Mac</h2>
+    <p>Your Mac talks directly to Google. Validate matches and approve updates
+    before sync starts. Run <code>mbrelay disconnect</code> to stop it.</p>
+  </div>
+</section>

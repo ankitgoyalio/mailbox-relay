@@ -12,7 +12,14 @@ enum SetupWizard {
 
     static func run() async throws {
         print("Mailbox Relay · Google OAuth setup")
+        print("Environment: \(RelayBuild.environment)")
         print()
+        if DesktopOAuthClient.configured != nil {
+            print("This build includes one Desktop client for both mailboxes.")
+            try await OAuthEnrollment.runAtLogin(paths: nil, callbackPort: 0, setup: true)
+            return
+        }
+        print(OAuthEnrollment.grantNotice)
         print("Open the links and check the Google account and project before editing.")
         print("Press Ctrl+C to quit.")
         print()
@@ -66,7 +73,17 @@ enum SetupWizard {
         print("  • Follow docs/deployment-validation.md for installation and validation.")
         print()
         print("Google Cloud setup complete. Use the installed relay with your two Desktop client JSON files.")
-        print("  mailbox-relay enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON")
+        print("  \(RelayBuild.command) enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON")
+    }
+
+    static func prepareInstallation(_ installation: LoginDeployment.Homebrew) throws {
+        try installation.prepare {
+            print("Primary mailbox supplies read status. Secondary mailbox receives read-status updates.")
+            let primary = try response("Primary mailbox email")
+            let secondary = try response("Secondary mailbox email")
+            try RelayConfiguration.validateMailboxAddresses(primary: primary, secondary: secondary)
+            return (primary, secondary)
+        }
     }
 
     private static func stage(

@@ -42,6 +42,7 @@ enum PendingUpdateDrain {
             do {
                 pairing = try await pair(update, state: state, mailboxes: mailboxes)
             } catch {
+                if error is RejectedGrant { throw error }
                 firstFailure = firstFailure ?? error
                 continue
             }
@@ -68,6 +69,7 @@ enum PendingUpdateDrain {
                     do {
                         try await setSecondaryUnread(secondary.id, update.isUnread)
                     } catch {
+                        if error is RejectedGrant { throw error }
                         firstFailure = firstFailure ?? error
                         continue
                     }

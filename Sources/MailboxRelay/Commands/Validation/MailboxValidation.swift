@@ -45,6 +45,7 @@ struct MailboxValidation {
         let schemaVersion: Int
         let environment: String
         let deployment: DeploymentStamp?
+        let reconnectEvidence: String?
         let fixtureBinding: String?
         let credentialFingerprint: String?
         let observedAt: Date
@@ -67,7 +68,8 @@ struct MailboxValidation {
     static func run(configuration: RelayConfiguration, configPath: String, planPath: String) async throws {
         let deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
         let plan = try Plan.load(from: planPath)
-        let mailboxes = try await GmailAccess.verify(configuration: configuration)
+        let reconnectEvidence = try RelayState.readStatus(configuration: configuration, configPath: configPath).reconnectEvidence
+        let mailboxes = try await GmailAccess.verify(configuration: configuration, inventoryConfigPath: configPath)
         // Bound the history read before inventorying. Never use the persisted poll checkpoint or queue.
         let batch: PrimaryHistoryBatch
         do {
@@ -78,13 +80,27 @@ struct MailboxValidation {
 
         // Take one exact-header inventory per mailbox, including Spam and Trash.
         // Reuse the Secondary snapshot for the samples and the mismatch preview.
-        let secondaryInventory = try await mailboxes.secondary.mailboxInventory()
+        let clients = [mailboxes.primary, mailboxes.secondary]
+        let interval: Duration = configuration.fixture == nil ? .seconds(30) : .seconds(1)
+        let profiles = [mailboxes.primaryProfile, mailboxes.secondaryProfile]
+        let progress = clients.indices.map { ValidationProgress(role: clients[$0].role, total: profiles[$0].messagesTotal) }
+        let scans = try await mapGmailReads(Array(clients.indices)) { i in
+            try await progress[i].scan(clients[i], interval: interval)
+        }
+        try Task.checkCancellation()
+        // One scan can finish hours before its peer. Recheck both before reporting completion.
+        let inventories = try await mapGmailReads(Array(clients.indices)) { i in
+            try await progress[i].refresh(clients[i], original: profiles[i], scan: scans[i], interval: interval)
+        }
+        for i in clients.indices {
+            await progress[i].complete(count: inventories[i].count)
+        }
+        let (inventory, secondaryInventory) = (inventories[0], inventories[1])
         let secondaryByIdentity = secondaryInventory.reduce(into: [String: [GmailMessageMetadata]]()) { index, message in
             if case .valid(let identity) = message.identityHeader {
                 index[identity.value, default: []].append(message)
             }
         }
-        let inventory = try await mailboxes.primary.mailboxInventory()
         let index = try PrimaryIdentityIndex(inventory: inventory)
         let inventoryByID = Dictionary(uniqueKeysWithValues: inventory.map { ($0.id, $0) })
         var matches: [String: Match] = [:]
@@ -118,6 +134,7 @@ struct MailboxValidation {
             schemaVersion: 2,
             environment: configuration.fixture == nil ? "live" : "fixture",
             deployment: deployment,
+            reconnectEvidence: reconnectEvidence,
             fixtureBinding: StateBinding(configuration: configuration).fixtureApprovalFingerprint,
             credentialFingerprint: mailboxes.credentialFingerprint,
             observedAt: Date(),
@@ -181,10 +198,10 @@ func evidenceDecoder() -> JSONDecoder {
     return decoder
 }
 
-func printEvidence(_ evidence: some Encodable) throws {
+func printEvidence(_ evidence: some Encodable, log: OperationalLog? = nil) throws {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     encoder.dateEncodingStrategy = .iso8601
-    let data = try encoder.encode(evidence)
-    FileHandle.standardOutput.write(data + Data([10]))
+    let data = try encoder.encode(evidence) + Data([10])
+    if let log { try log.append(data) } else { FileHandle.standardOutput.write(data) }
 }

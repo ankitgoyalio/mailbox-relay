@@ -6,15 +6,15 @@ enum ScheduledSync {
     static func activate(
         configuration: RelayConfiguration, configPath: String, fixtureEvidencePath: String?
     ) async throws {
-        let fixtureFingerprint: String?
+        let fixtureReport: MailboxValidation.Report?
         if configuration.fixture != nil {
             try requireFixturePaths(configPath)
-            fixtureFingerprint = try checkFixtureEvidence(fixtureEvidencePath, configuration: configuration)
+            fixtureReport = try checkFixtureEvidence(fixtureEvidencePath, configuration: configuration)
         } else {
             guard fixtureEvidencePath == nil else {
                 throw RelayFailure("Fixture evidence cannot authorize live activation.")
             }
-            fixtureFingerprint = nil
+            fixtureReport = nil
         }
 
         let deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
@@ -24,15 +24,22 @@ enum ScheduledSync {
                 throw RelayFailure("History gap. Review recovery-report and approve recovery before activating sync.")
             }
             let liveApproval = try deployment.map(LiveApproval.load(deployment:))
-            guard let fingerprint = fixtureFingerprint ?? liveApproval?.fingerprint else {
+            if status.awaitingApproval {
+                guard let evidence = status.reconnectEvidence,
+                      evidence == (fixtureReport?.reconnectEvidence ?? liveApproval?.reconnectEvidence) else {
+                    throw RelayFailure("Reconnect requires fresh scheduled authentication and mailbox validation before approval.")
+                }
+            }
+            guard let fingerprint = fixtureReport?.fixtureBinding ?? liveApproval?.fingerprint else {
                 throw RelayFailure("Activation requires operator approval.")
             }
-            if status.activation != fingerprint {
+            if status.awaitingApproval || status.activation != fingerprint {
                 if let deployment, let liveApproval, deployment.bootSession != liveApproval.observedBoot {
                     throw RelayFailure("Live approval requires evidence from the current boot session.")
                 }
                 let mailboxes = try await GmailAccess.verify(
-                    configuration: configuration, expectedCredentialFingerprint: liveApproval?.credentialFingerprint
+                    configuration: configuration, expectedCredentialFingerprint: liveApproval?.credentialFingerprint,
+                    inventoryConfigPath: configPath
                 )
                 if status.activation == nil {
                     let fresh = try await FreshCheckpoint.capture(using: mailboxes)
@@ -45,11 +52,12 @@ enum ScheduledSync {
             } else {
                 try liveApproval?.requireCredentials()
             }
+            if status.awaitingApproval { try state.finishReconnect() }
             try state.status().printReport()
         }
     }
 
-    static func run(configuration: RelayConfiguration, configPath: String) async throws {
+    static func run(configuration: RelayConfiguration, configPath: String, log: OperationalLog) async throws {
         if configuration.fixture != nil {
             try requireFixturePaths(configPath)
         } else {
@@ -58,30 +66,49 @@ enum ScheduledSync {
         }
         try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, createState in
             let status = try state?.status() ?? RelayStatus(progress: .empty, pending: [])
+            if status.blocksSync { return }
             if status.progress.historyGap != nil {
-                try printStatus(status, fixture: configuration.fixture != nil)
+                try printStatus(status, fixture: configuration.fixture != nil, log: log)
                 return
             }
+            func recordFailure(_ error: any Error, in state: RelayState) throws {
+                let rejected = (error as? RejectedGrant)?.role
+                guard let role = try state.recordScheduledFailure(failureMessage(for: error), rejected: rejected),
+                      let notice = ReconnectNotice(role.rawValue) else { return }
+                if configuration.fixture != nil {
+                    print("Notification: \(notice.title) — \(notice.body)")
+                } else if let app = RelayBuild.verifiedNotificationApp() {
+                    let launch = Process()
+                    launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                    launch.arguments = ["-g", "-n", app.path, "--args", notice.role]
+                    launch.standardError = FileHandle.nullDevice
+                    try? launch.run()
+                    if launch.isRunning { launch.waitUntilExit() }
+                }
+            }
+
             func verifyReadOnly(pause: String? = nil) async throws {
                 do {
+                    let evidence = status.awaitingApproval ? (status.reconnectEvidence ?? UUID().uuidString) : nil
                     if configuration.fixture != nil {
                         _ = try await GmailAccess.verify(configuration: configuration)
                     } else {
-                        try await LiveDeployment.verify(configuration: configuration, configPath: configPath)
+                        try await LiveDeployment.verify(configuration: configuration, configPath: configPath, log: log, reconnectEvidence: evidence)
                     }
+                    if let evidence { try state?.recordReconnectEvidence(evidence) }
                     try state?.finishScheduledRun()
                 } catch {
-                    try (state ?? createState()).recordScheduledFailure(failureMessage(for: error))
+                    try recordFailure(error, in: state ?? createState())
                     throw error
                 }
                 if configuration.fixture != nil || pause != nil {
                     var verified = try state?.status() ?? status
-                    verified.pause = pause
-                    try printStatus(verified, fixture: configuration.fixture != nil)
+                    if let pause { verified.pause = pause }
+                    try printStatus(verified, fixture: configuration.fixture != nil, log: log)
                 }
             }
 
-            guard status.activation != nil, let state else {
+            guard !status.awaitingApproval, status.activation != nil, let state else {
                 try await verifyReadOnly()
                 return
             }
@@ -94,11 +121,15 @@ enum ScheduledSync {
                 return
             }
 
+            var grantsVerified = false
             do {
                 try await SyncRun.run(state: state, at: configuration.fixture?.now) {
-                    try await GmailAccess.verify(
-                        configuration: configuration, expectedCredentialFingerprint: approval?.credentialFingerprint
+                    let verified = try await GmailAccess.verify(
+                        configuration: configuration, expectedCredentialFingerprint: approval?.credentialFingerprint,
+                        inventoryConfigPath: configPath
                     )
+                    grantsVerified = true
+                    return verified
                 } setSecondaryUnread: { mailboxes, id, isUnread in
                     if let approval {
                         try await mailboxes.secondary.setLiveUnread(messageID: id, isUnread: isUnread, approval: approval)
@@ -108,16 +139,18 @@ enum ScheduledSync {
                 }
                 try state.finishScheduledRun(at: configuration.fixture?.now ?? Date())
             } catch {
+                if grantsVerified, !(error is RejectedGrant) { try state.clearRejectedGrant() }
                 if try state.progress().historyGap == nil {
-                    try state.recordScheduledFailure(failureMessage(for: error))
+                    try recordFailure(error, in: state)
                 }
                 throw error
             }
-            try printStatus(state.status(), fixture: configuration.fixture != nil)
+            try printStatus(state.status(), fixture: configuration.fixture != nil, log: log)
         }
     }
 
     private static func failureMessage(for error: any Error) -> String {
+        if let failure = error as? GoogleRequestFailure { return failure.localizedDescription }
         if let http = error as? GmailHTTPError { return http.localizedDescription }
         if let advanced = error as? PrimaryHistoryAdvanced { return advanced.localizedDescription }
         return "The scheduled sync did not complete. Review the sync diagnostic and retry."
@@ -125,7 +158,7 @@ enum ScheduledSync {
 
     static func status(configuration: RelayConfiguration, configPath: String) throws -> RelayStatus {
         var status = try RelayState.readStatus(configuration: configuration, configPath: configPath)
-        guard status.progress.historyGap == nil else { return status }
+        guard !status.blocksSync, !status.awaitingApproval, status.progress.historyGap == nil else { return status }
         if status.activation == nil {
             if configuration.fixture == nil { status.pause = "Waiting for operator activation." }
         } else {
@@ -155,7 +188,7 @@ enum ScheduledSync {
         return approval
     }
 
-    private static func checkFixtureEvidence(_ path: String?, configuration: RelayConfiguration) throws -> String {
+    private static func checkFixtureEvidence(_ path: String?, configuration: RelayConfiguration) throws -> MailboxValidation.Report {
         guard let path else {
             throw RelayFailure("Fixture activation requires --fixture-evidence from validate-mailboxes.")
         }
@@ -166,7 +199,7 @@ enum ScheduledSync {
               report.credentialFingerprint == nil, report.fixtureBinding == binding else {
             throw RelayFailure("Activation requires successful validation for this Gmail fixture and mailbox pair.")
         }
-        return binding
+        return report
     }
 
     private static func requireFixturePaths(_ configPath: String) throws {
@@ -176,22 +209,21 @@ enum ScheduledSync {
         }
     }
 
-    private static func printStatus(_ status: RelayStatus, fixture: Bool) throws {
+    private static func printStatus(_ status: RelayStatus, fixture: Bool, log: OperationalLog) throws {
         if fixture {
             status.printReport()
-            return
         }
         struct Event: Encodable {
             let event = "sync"
             let lastSuccessfulRun: String?
             let pendingUpdates: Int
-            let pause: String?
-            let scheduledFailure: String?
+            let observedAt: Date
+            let paused: Bool
+            let failed: Bool
         }
-        let pause = status.progress.historyGap == nil ? status.pause : "History gap"
         try printEvidence(Event(
-            lastSuccessfulRun: status.progress.lastSuccessfulRun, pendingUpdates: status.pending.count, pause: pause,
-            scheduledFailure: status.scheduledFailure
-        ))
+            lastSuccessfulRun: status.progress.lastSuccessfulRun, pendingUpdates: status.pending.count, observedAt: log.now,
+            paused: status.progress.historyGap != nil || status.pause != nil || status.rejectedGrant != nil, failed: status.scheduledFailure != nil
+        ), log: log)
     }
 }
