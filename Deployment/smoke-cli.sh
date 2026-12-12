@@ -7,8 +7,11 @@ relay=$2
 help=$("$relay" --help </dev/null)
 [[ $help == *"Environment: $environment"* && $help == *" setup"* && $help != *CLIENT_JSON* ]] || exit 1
 
-# End input before enrollment. Guided setup may exit on EOF.
-setup=$("$relay" setup </dev/null 2>&1) || [[ $setup == *"Primary mailbox email"* ]] || exit 1
+# Configured setup must stop before reading the installed configuration.
+setup_status=0
+setup=$("$relay" setup </dev/null 2>&1) || setup_status=$?
+[[ $setup_status == 1 && $setup == *"This build includes one Desktop client for both mailboxes."* ]] || exit 1
+[[ $setup == *"Run login enrollment in an interactive terminal"* ]] || exit 1
 [[ $setup == *"Environment: $environment"* && $setup != *JSON* && $setup != *.json* ]] || exit 1
 
 scratch=$(mktemp -d)
