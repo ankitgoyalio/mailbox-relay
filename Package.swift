@@ -5,7 +5,7 @@ import PackageDescription
 let package = Package(
     name: "MailboxRelay",
     platforms: [.macOS(.v13)],
-    products: [.executable(name: "mailbox-relay", targets: ["MailboxRelay"])],
+    products: [.executable(name: "mbrelay", targets: ["MailboxRelay"])],
     targets: [
         .systemLibrary(name: "CLoginKeychain"),
         .executableTarget(name: "MailboxRelay", dependencies: ["CLoginKeychain"]),

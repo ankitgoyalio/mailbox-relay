@@ -4,12 +4,12 @@ import Foundation
 
 let usage = """
     Environment: \(RelayBuild.environment)
-    Usage: mailbox-relay setup
-           mailbox-relay enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON [--callback-port PORT]
-           mailbox-relay --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
-           mailbox-relay --config PATH validate-mailboxes PLAN
-           mailbox-relay --config PATH activate --approve [--fixture-evidence REPORT]
-           mailbox-relay --config PATH recover --approve
+    Usage: mbrelay setup
+           mbrelay enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON [--callback-port PORT]
+           mbrelay --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
+           mbrelay --config PATH validate-mailboxes PLAN
+           mbrelay --config PATH activate --approve [--fixture-evidence REPORT]
+           mbrelay --config PATH recover --approve
     """
 
 private enum CLICommand: String {

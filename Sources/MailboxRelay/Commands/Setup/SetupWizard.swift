@@ -67,7 +67,7 @@ enum SetupWizard {
         print("  • Follow docs/deployment-validation.md for installation and validation.")
         print()
         print("Google Cloud setup complete. Use the installed relay with your two Desktop client JSON files.")
-        print("  mailbox-relay enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON")
+        print("  mbrelay enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON")
     }
 
     private static func stage(

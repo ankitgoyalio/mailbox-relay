@@ -15,10 +15,10 @@ binaries=$1
 source_config=$2
 deployment=$(cd "$(dirname "$0")" && pwd)
 directory="$HOME/Library/Application Support/MailboxRelay"
-tap=local/mailbox-relay-login
-formula="$tap/mailbox-relay"
+tap=local/mbrelay-login
+formula="$tap/mbrelay"
 
-for executable in mailbox-relay mailbox-relay-keychain; do
+for executable in mbrelay mbrelay-keychain; do
     codesign --verify --strict "$binaries/$executable"
 done
 if [[ ! -e "$directory" && ! -L "$directory" ]]; then
@@ -54,8 +54,8 @@ else:
 PY
 
 version="0.1.$(date +%s)"
-archive="$directory/mailbox-relay-$version.tar.gz"
-COPYFILE_DISABLE=1 tar -czf "$archive" -C "$binaries" mailbox-relay mailbox-relay-keychain
+archive="$directory/mbrelay-$version.tar.gz"
+COPYFILE_DISABLE=1 tar -czf "$archive" -C "$binaries" mbrelay mbrelay-keychain
 archive_uri=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).as_uri())' "$archive")
 digest=$(shasum -a 256 "$archive" | awk '{ print $1 }')
 
@@ -63,12 +63,12 @@ export HOMEBREW_NO_AUTO_UPDATE=1
 if ! brew tap | grep -Fxq "$tap"; then
     brew tap-new --no-git "$tap"
 fi
-formula_path="$(brew --repository "$tap")/Formula/mailbox-relay.rb"
+formula_path="$(brew --repository "$tap")/Formula/mbrelay.rb"
 if [[ ! -e "$formula_path" && ! -L "$formula_path" ]]; then
     sed -e "s|__MAILBOX_RELAY_ARCHIVE__|$archive_uri|" \
         -e "s|__MAILBOX_RELAY_VERSION__|$version|" \
         -e "s|__MAILBOX_RELAY_SHA256__|$digest|" \
-        "$deployment/mailbox-relay.rb.in" > "$formula_path"
+        "$deployment/mbrelay.rb.in" > "$formula_path"
 else
     rm "$archive"
 fi

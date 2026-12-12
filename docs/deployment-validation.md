@@ -7,7 +7,7 @@ login Keychain items. See [ADR 0004](adr/0004-run-mailbox-relay-at-login-with-ho
 
 ## Prepare the Mac
 
-Run `swift run mailbox-relay setup` from the checkout. Enter the two mailbox
+Run `swift run mbrelay setup` from the checkout. Enter the two mailbox
 addresses, download a Desktop client JSON for each, and enable the Gmail API
 in both projects. Press Enter at step 3 for Homebrew instructions.
 
@@ -22,13 +22,13 @@ Keep both downloads private and outside the repository. Build both executables
 from the checkout.
 
 ```fish
-swift build -c release --product mailbox-relay
-swiftc -O -I Sources/CLoginKeychain -o .build/release/mailbox-relay-keychain Deployment/KeychainTool.swift Sources/MailboxRelay/Shared/Deployment/LoginKeychain.swift
+swift build -c release --product mbrelay
+swiftc -O -I Sources/CLoginKeychain -o .build/release/mbrelay-keychain Deployment/KeychainTool.swift Sources/MailboxRelay/Shared/Deployment/LoginKeychain.swift
 ```
 
 Sign both executables in `.build/release` with a stable signing identity and
 distinct signing identifiers.
-Place the signed `mailbox-relay` and `mailbox-relay-keychain` executables in
+Place the signed `mbrelay` and `mbrelay-keychain` executables in
 one directory. Make a private copy of [the example configuration](../Deployment/relay.example.json)
 and set both mailbox addresses, or reuse a configuration for that pair.
 
@@ -40,7 +40,7 @@ Homebrew formula and starts the LaunchAgent.
 /bin/bash Deployment/install-login-service.sh /path/to/signed/binaries /path/to/relay.json
 set relay_dir "$HOME/Library/Application Support/MailboxRelay"
 set config "$relay_dir/relay.json"
-brew services info mailbox-relay
+brew services info mbrelay
 ```
 
 Use the same Fish session for the commands below. Keep the directory private
@@ -50,8 +50,8 @@ Keep the SQLite database and lock file in place during upgrades.
 ## Enroll separate OAuth grants
 
 ```fish
-mailbox-relay enroll-login /path/to/primary.json /path/to/secondary.json
-mailbox-relay --config "$config" verify-auth
+mbrelay enroll-login /path/to/primary.json /path/to/secondary.json
+mbrelay --config "$config" verify-auth
 ```
 
 Authorize each mailbox with its own Desktop client. The Primary grant requires
@@ -102,7 +102,7 @@ Start with the existing forwarded Primary example unread. Capture the
 checkpoint using the installed relay as the signed-in user.
 
 ```fish
-mailbox-relay --config "$config" validation-checkpoint
+mbrelay --config "$config" validation-checkpoint
 ```
 
 Put the returned string in `startHistoryId`. In Gmail, mark that one Primary
@@ -112,7 +112,7 @@ recorded them. Store the input plan temporarily with mode 0600 in
 the private relay directory.
 
 ```fish
-mailbox-relay --config "$config" validate-mailboxes "$relay_dir/validation-plan.json"
+mbrelay --config "$config" validate-mailboxes "$relay_dir/validation-plan.json"
 ```
 
 Require `environment: live` and `passed: true`. Each delivery path must show
@@ -154,8 +154,8 @@ During the same boot session, run the following as the desktop account.
 
 ```fish
 chmod 600 "$relay_dir/sync-approval.json"
-mailbox-relay --config "$config" activate --approve
-mailbox-relay --config "$config" status
+mbrelay --config "$config" activate --approve
+mbrelay --config "$config" status
 ```
 
 First activation establishes a fresh Primary checkpoint, rebuilds the identity

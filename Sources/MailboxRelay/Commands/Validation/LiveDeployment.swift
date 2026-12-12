@@ -61,7 +61,7 @@ enum LoginDeployment {
     static let baseDirectory = home.appendingPathComponent("Library/Application Support/MailboxRelay").path
     static let directory = baseDirectory + RelayBuild.suffix
     static let configPath = directory + "/relay.json"
-    static let label = "sh.brew.mailbox-relay" + RelayBuild.suffix
+    static let label = "sh.brew.mbrelay" + RelayBuild.suffix
     static let jobPath = home.appendingPathComponent("Library/LaunchAgents/\(label).plist").path
 
     static func isInstalledPath(_ url: URL) -> Bool {

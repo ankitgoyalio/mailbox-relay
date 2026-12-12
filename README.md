@@ -9,7 +9,7 @@ the Mac desktop. Each Gmail grant lives in a separate login Keychain item.
 Start the Google Cloud setup guide from the checkout.
 
 ```sh
-swift run mailbox-relay setup
+swift run mbrelay setup
 ```
 
 Use a separate Personal mode project for each mailbox. Follow the
