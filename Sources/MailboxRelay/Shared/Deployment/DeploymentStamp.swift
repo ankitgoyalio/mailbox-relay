@@ -13,6 +13,7 @@ func sha256(_ data: Data) -> String {
 #endif
 
 struct DeploymentStamp: Codable, Equatable {
+    let environment: String
     let bootSession: String
     let hostFingerprint: String
     let executableSHA256: String
@@ -21,7 +22,8 @@ struct DeploymentStamp: Codable, Equatable {
     let loginUID: UInt32
 
     func matchesDeployment(_ other: Self) -> Bool {
-        hostFingerprint == other.hostFingerprint
+        environment == other.environment
+            && hostFingerprint == other.hostFingerprint
             && executableSHA256 == other.executableSHA256
             && configurationSHA256 == other.configurationSHA256
             && launchAgentSHA256 == other.launchAgentSHA256
@@ -44,6 +46,7 @@ struct DeploymentStamp: Codable, Equatable {
             throw Failure.bootSession
         }
         return try Self(
+            environment: RelayBuild.environment,
             bootSession: bootSession.uuidString,
             hostFingerprint: sha256(Data(UUID(uuid: host).uuidString.utf8)),
             executableSHA256: sha256(Data(contentsOf: URL(fileURLWithPath: executable))),

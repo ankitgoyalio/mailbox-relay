@@ -12,6 +12,7 @@ enum SetupWizard {
 
     static func run() async throws {
         print("Mailbox Relay · Google OAuth setup")
+        print("Environment: \(RelayBuild.environment)")
         print()
         print("Open the links and check the Google account and project before editing.")
         print("Press Ctrl+C to quit.")
@@ -66,7 +67,7 @@ enum SetupWizard {
         print("  • Follow docs/deployment-validation.md for installation and validation.")
         print()
         print("Google Cloud setup complete. Use the installed relay with your two Desktop client JSON files.")
-        print("  mbrelay enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON")
+        print("  \(RelayBuild.command) enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON")
     }
 
     private static func stage(

@@ -1,4 +1,4 @@
-class Mbrelay < Formula
+class __CLASS__ < Formula
   desc "Sync Gmail read status between two mailboxes"
   homepage "https://github.com/ankitgoyalio/mailbox-relay"
   url "__MAILBOX_RELAY_ARCHIVE__"
@@ -10,12 +10,12 @@ class Mbrelay < Formula
 
   def install
     libexec.install "mbrelay", "mbrelay-keychain"
-    bin.install_symlink libexec/"mbrelay"
+    bin.install_symlink libexec/"mbrelay" => "mbrelay__SUFFIX__"
   end
 
   service do
-    name macos: "sh.brew.mbrelay"
-    directory = Pathname(Dir.home)/"Library/Application Support/MailboxRelay"
+    name macos: "sh.brew.mbrelay__SUFFIX__"
+    directory = Pathname(Dir.home)/"Library/Application Support/MailboxRelay__SUFFIX__"
     run [opt_libexec/"mbrelay", "--config", directory/"relay.json", "sync"]
     run_type :interval
     interval 60
@@ -26,6 +26,7 @@ class Mbrelay < Formula
   end
 
   test do
-    assert_match "mbrelay enroll-login", shell_output("#{bin}/mbrelay --help")
+    assert_equal "__ENVIRONMENT__", shell_output("#{bin}/mbrelay__SUFFIX__ --verify-installation").strip
+    assert_equal "__ENVIRONMENT__", shell_output("#{libexec}/mbrelay-keychain --environment").strip
   end
 end

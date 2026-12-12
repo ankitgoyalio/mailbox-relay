@@ -6,6 +6,12 @@ import Testing
 
 extension CLIIntegrationTests {
     struct SetupCLITests {
+        #if MBRELAY_PRODUCTION
+        let command = "mbrelay"
+        #else
+        let command = "mbrelay-dev"
+        #endif
+
         @Test
         func setupIsAvailableBeforeARelayConfigExists() throws {
             let scratch = try ScratchDirectory()
@@ -13,7 +19,7 @@ extension CLIIntegrationTests {
             let setup = try RelayProcess(["setup"], directory: scratch.url).wait()
 
             #expect(help.status == 0, "\(help.stderr)")
-            #expect(help.stdout.contains("mbrelay setup"))
+            #expect(help.stdout.contains("\(command) setup"))
             #expect(setup.stdout.contains("Primary mailbox"))
         }
 
@@ -59,7 +65,7 @@ extension CLIIntegrationTests {
             #expect(output.contains("Homebrew"))
             #expect(!output.contains("legacy"))
             #expect(!output.contains("system installation"))
-            #expect(output.contains("mbrelay enroll-login"))
+            #expect(output.contains("\(command) enroll-login"))
             #expect(!output.contains("administrator password"))
             #expect(output.contains("Google Cloud setup complete"))
             #expect(!output.contains("mailbox project ID:"))

@@ -25,7 +25,14 @@ enum KeychainTool {
         }
         do {
             let arguments = Array(CommandLine.arguments.dropFirst())
-            guard arguments.count == 2, arguments[0] == "enroll-login-pair",
+            if arguments == ["--environment"] {
+                print(RelayBuild.environment)
+                return
+            }
+            guard arguments.count == 3, arguments[0] == "enroll-login-pair",
+                  arguments[2] == RelayBuild.environment,
+                  let relay = RelayBuild.verifiedRelay(), relay.path == arguments[1],
+                  Bundle.main.executableURL?.resolvingSymlinksInPath().lastPathComponent == RelayBuild.helperName,
                   getuid() != 0, getuid() == geteuid() else { throw Failure.usage }
             try enrollPair(loginExecutable: arguments[1])
         } catch let failure as LoginKeychain.Failure {
@@ -33,7 +40,7 @@ enum KeychainTool {
             exit(1)
         } catch {
             let message = error as? Failure == .usage
-                ? "Use mbrelay enroll-login as the signed-in desktop user."
+                ? "Use \(RelayBuild.command) enroll-login as the signed-in desktop user."
                 : "Could not enroll the login Keychain credentials."
             FileHandle.standardError.write(Data("\(message)\n".utf8))
             exit(1)

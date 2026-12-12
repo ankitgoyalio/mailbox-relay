@@ -90,10 +90,11 @@ final class RelayProcess {
         directory: URL? = nil,
         input: String = "",
         environment: [String: String]? = nil,
+        executable: URL? = nil,
         terminal: FileHandle? = nil
     ) throws {
         scratch = try ScratchDirectory()
-        process.executableURL = try Self.executable()
+        process.executableURL = try executable ?? Self.executable()
         process.arguments = arguments
         process.currentDirectoryURL = directory
         process.environment = environment
@@ -145,7 +146,7 @@ final class RelayProcess {
             ? try String(contentsOf: url, encoding: .utf8) : ""
     }
 
-    private static func executable() throws -> URL {
+    static func executable() throws -> URL {
         if let override = ProcessInfo.processInfo.environment["MAILBOX_RELAY_BIN"] {
             return URL(fileURLWithPath: override).absoluteURL
         }

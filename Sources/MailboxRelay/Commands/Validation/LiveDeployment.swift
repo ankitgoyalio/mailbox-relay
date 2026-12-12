@@ -58,9 +58,32 @@ extension DeploymentStamp {
 
 enum LoginDeployment {
     static let home = FileManager.default.homeDirectoryForCurrentUser
-    static let directory = home.appendingPathComponent("Library/Application Support/MailboxRelay").path
+    static let baseDirectory = home.appendingPathComponent("Library/Application Support/MailboxRelay").path
+    static let directory = baseDirectory + RelayBuild.suffix
     static let configPath = directory + "/relay.json"
-    static let jobPath = home.appendingPathComponent("Library/LaunchAgents/sh.brew.mbrelay.plist").path
+    static let label = "sh.brew.mbrelay" + RelayBuild.suffix
+    static let jobPath = home.appendingPathComponent("Library/LaunchAgents/\(label).plist").path
+
+    static func isInstalledPath(_ url: URL) -> Bool {
+        let path = url.standardizedFileURL.resolvingSymlinksInPath().path.lowercased()
+        return [baseDirectory, baseDirectory + "-dev"].contains { directory in
+            path == directory.lowercased() || path.hasPrefix(directory.lowercased() + "/")
+        }
+    }
+
+    static func requireConfiguration(_ configuration: RelayConfiguration, path: String) throws {
+        guard configuration.runAtLogin == true, path == configPath, configuration.statePath == nil,
+              configuration.environment == RelayBuild.environment else {
+            throw RelayFailure("Live Gmail requires the installed Homebrew configuration for this environment.")
+        }
+    }
+
+    static func verifyInstallation() throws {
+        guard let relay = RelayBuild.verifiedRelay(),
+              Bundle.main.executableURL?.resolvingSymlinksInPath().path == relay.path else {
+            throw RelayFailure("Expected a matching signed relay and Keychain helper for this environment.")
+        }
+    }
 
     static func requireDesktopUser() throws {
         var limits = rlimit(rlim_cur: 0, rlim_max: 0)
@@ -73,16 +96,18 @@ enum LoginDeployment {
     }
 
     static func capture(configuration: RelayConfiguration, configPath: String) throws -> DeploymentStamp {
-        guard configuration.runAtLogin == true, configPath == Self.configPath, configuration.statePath == nil else {
-            throw RelayFailure("Live Gmail requires the installed Homebrew configuration.")
-        }
+        try requireConfiguration(configuration, path: configPath)
         try requireDesktopUser()
+        try verifyInstallation()
         guard let executable = Bundle.main.executableURL?.resolvingSymlinksInPath().path,
               let data = try? readPrivateFile(configPath),
               sha256(data) == configuration.sourceFingerprint,
               let job = try? readOwnedFile(jobPath, forbiddenMode: S_IWGRP | S_IWOTH),
               let plist = try? PropertyListSerialization.propertyList(from: job, options: [], format: nil),
-              let arguments = (plist as? [String: Any])?["ProgramArguments"] as? [String],
+              let jobInfo = plist as? [String: Any], jobInfo["Label"] as? String == label,
+              jobInfo["StandardOutPath"] as? String == directory + "/validation.jsonl",
+              jobInfo["StandardErrorPath"] as? String == directory + "/validation.err",
+              let arguments = jobInfo["ProgramArguments"] as? [String],
               let program = arguments.first, Array(arguments.dropFirst()) == ["--config", configPath, "sync"],
               URL(fileURLWithPath: program).resolvingSymlinksInPath().path == executable else {
             throw RelayFailure("Could not verify the login relay configuration and Homebrew LaunchAgent.")
