@@ -67,6 +67,30 @@ extension CLIIntegrationTests {
         }
 
         @Test
+        func interruptedReplacementPausesSyncUntilBothGrantsAreRestored() throws {
+            let saving = TestSignal(), resume = TestSignal()
+            defer { resume.signal() }
+            let google = try FakeGmail { request in
+                if request.path == "/enroll-login-pair" {
+                    saving.signal()
+                    _ = resume.wait(5)
+                }
+                return consent(request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(google.baseURL))
+            let replacement = try relay.start(["reconnect", "primary"])
+            try #require(saving.wait(3))
+            replacement.stop()
+            resume.signal()
+            try #expect(relay.success("status").contains("interrupted"))
+            google.clearRequests()
+            try relay.success("sync")
+            #expect(google.requests.isEmpty)
+            try relay.success("reconnect")
+            try #expect(relay.success("status").contains("Waiting for scheduled authentication"))
+        }
+
+        @Test
         func disconnectPersistsUntilBothNewGrantsAreSaved() throws {
             let allowSave = TestSignal()
             let google = try FakeGmail { request in
@@ -79,7 +103,9 @@ extension CLIIntegrationTests {
             try #expect(relay.run("setup").status != 0)
             try #expect(relay.success("status").contains("Disconnected"))
             allowSave.signal()
-            try relay.success("setup")
+            try relay.success("reconnect", "primary")
+            try #expect(relay.success("status").contains("reconnect secondary"))
+            try relay.success("reconnect", "secondary")
             try #expect(relay.success("sync").contains("Activation: inactive"))
             google.clearRequests()
             try relay.success("disconnect")

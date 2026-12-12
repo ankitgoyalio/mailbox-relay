@@ -80,6 +80,7 @@ extension CLIIntegrationTests {
             try #require(relay.success("sync").contains("Pending updates: 1"))
             try relay.success("disconnect")
             try relay.success("reconnect", "primary")
+            try #expect(relay.success("status").contains("Health: Reconnecting"))
             try #expect(relay.success("status").contains("reconnect secondary"))
             try #expect(relay.run(activate).status != 0)
             server.clearRequests()
