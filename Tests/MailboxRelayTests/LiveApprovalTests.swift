@@ -30,12 +30,12 @@ struct LiveApprovalTests {
     }
 
     @Test
-    func localDigestsStillRequireTheirOwnProbes() {
+    func rejectsLocalDigestsEvenWithMatchingProbes() {
         let isolated = LiveApproval.CloudDigestContext(
             usesSeparateGmailConnection: true, hasNoRelayHostAccess: true, hasNoRelayCredentials: true
         )
-        #expect(LiveApproval.digestContextsCovered(local: ["local"], cloud: [:], probed: ["local"]))
-        #expect(LiveApproval.digestContextsCovered(
+        #expect(!LiveApproval.digestContextsCovered(local: ["local"], cloud: [:], probed: ["local"]))
+        #expect(!LiveApproval.digestContextsCovered(
             local: ["local"], cloud: ["cloud": isolated], probed: ["local"]
         ))
         #expect(!LiveApproval.digestContextsCovered(local: ["local"], cloud: ["cloud": isolated], probed: []))

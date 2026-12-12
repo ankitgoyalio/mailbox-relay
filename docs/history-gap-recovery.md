@@ -16,20 +16,28 @@ For a loopback fixture, run this command to approve starting at a fresh checkpoi
 mailbox-relay --config relay.json recover --approve
 ```
 
-For live recovery, review the report as the service user. Create a
-`recovery-approval.json` document in the root-only evidence directory. Set
+For Homebrew, review the live report as the signed-in desktop account.
+
+```fish
+set relay_dir "$HOME/Library/Application Support/MailboxRelay"
+mailbox-relay --config "$relay_dir/relay.json" recovery-report
+shasum -a 256 "$relay_dir/relay.json"
+```
+
+Create `recovery-approval.json` in that private directory. Set
 `schemaVersion` to `1`, `approved` to `true`, and
 `configurationSHA256` to the SHA-256 of the installed `relay.json`.
 Copy the `History gap detected` timestamp and `Checkpoint` from the report
 into the string fields `historyGap` and `expiredCheckpoint`.
 
 ```fish
-sudo install -o root -g _mailboxrelay -m 0640 /var/db/mailbox-relay-evidence/recovery-approval.json /Library/MailboxRelay/recovery-approval.json
-sudo -u _mailboxrelay /Library/MailboxRelay/mailbox-relay --config /Library/MailboxRelay/relay.json recover --approve
+chmod 600 "$relay_dir/recovery-approval.json"
+mailbox-relay --config "$relay_dir/relay.json" recover --approve
 ```
 
 Recovery records the retired updates and the fresh Primary mailbox checkpoint
 together. It leaves the Secondary mailbox's read status as it is. Only eligible
 changes after the fresh checkpoint enter the queue. Scheduled sync can resume
-with the existing active sync approval. If recovery fails, the History gap stays
+with a valid sync approval. If approval changed,
+[renew it](deployment-validation.md#renew-approval) after recovery. If recovery fails, the History gap stays
 active and the Pending updates remain available for review.

@@ -54,7 +54,7 @@ enum OAuthEnrollment {
             throw RelayFailure("Run login enrollment in an interactive terminal for the installed Homebrew relay.")
         }
         _ = try LoginDeployment.capture(configuration: configuration, configPath: path)
-        if (try? GmailAccess.enrolledCredentialFingerprint(login: true)) != nil {
+        if (try? GmailAccess.enrolledCredentialFingerprint()) != nil {
             _ = try await GmailAccess.verify(configuration: configuration)
             print("Both login Keychain grants verified.")
             return
@@ -74,43 +74,34 @@ enum OAuthEnrollment {
         )
         let grants = ["primary": primaryGrant, "secondary": secondaryGrant]
         let helper = relay.deletingLastPathComponent().appendingPathComponent("mailbox-relay-keychain")
-        try SetupCommand.run(helper.path, ["enroll-login-pair", relay.path], input: JSONEncoder().encode(grants))
+        try saveGrants(JSONEncoder().encode(grants), helper: helper, relay: relay)
         _ = try await GmailAccess.verify(configuration: configuration)
         print("Both login Keychain grants verified.")
     }
 
-    static func run(
-        primary: DesktopOAuthClient, primaryEmail: String, secondary: DesktopOAuthClient, secondaryEmail: String
-    ) async throws {
-        guard isatty(STDIN_FILENO) == 1, isatty(STDOUT_FILENO) == 1 else {
-            throw RelayFailure("Run setup in an interactive terminal to authorize the mailboxes.")
+    private static func saveGrants(_ data: Data, helper: URL, relay: URL) throws {
+        let process = Process()
+        process.executableURL = helper
+        process.arguments = ["enroll-login-pair", relay.path]
+        let pipe = Pipe()
+        let writer = pipe.fileHandleForWriting
+        guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+            throw RelayFailure("Could not prepare the login Keychain enrollment pipe.")
         }
-        let configuration = try SetupInstallation.prepare(primaryEmail: primaryEmail, secondaryEmail: secondaryEmail)
-        print("macOS may ask for your Mac administrator password to check grants in the System Keychain.")
-        fflush(nil)
-        try SetupCommand.run("/usr/bin/sudo", ["-v"])
-        try SetupInstallation.checkSystemPreparation()
-        if try SetupInstallation.hasEnrolledGrants() {
-            print("Both grants are already enrolled. Verifying the mailboxes.")
-            try SetupInstallation.verifyAndStart(configuration: configuration)
-            return
+        process.standardInput = pipe
+        try process.run()
+        do {
+            try writer.write(contentsOf: data)
+            try writer.close()
+        } catch {
+            try? writer.close()
+            process.waitUntilExit()
+            throw RelayFailure("Could not send enrollment data to the login Keychain helper.")
         }
-
-        var limits = rlimit(rlim_cur: 0, rlim_max: 0)
-        guard setrlimit(RLIMIT_CORE, &limits) == 0 else {
-            throw RelayFailure("Could not disable core dumps before requesting live credentials.")
+        process.waitUntilExit()
+        guard process.terminationReason == .exit, process.terminationStatus == 0 else {
+            throw RelayFailure("The login Keychain helper could not save both grants.")
         }
-        let session = GmailAccess.makeSession()
-        defer { session.finishTasksAndInvalidate() }
-        let primary = try await authorize(primary, role: .primary, email: primaryEmail, session: session)
-        let secondary = try await authorize(secondary, role: .secondary, email: secondaryEmail, session: session)
-
-        print("macOS may ask again for administrator access to save both grants in the System Keychain.")
-        fflush(nil)
-        try SetupCommand.run("/usr/bin/sudo", ["-v"])
-        let data = try JSONEncoder().encode(["primary": primary, "secondary": secondary])
-        try SetupCommand.run("/usr/bin/sudo", ["-n", SetupInstallation.helper, "enroll-pair"], input: data)
-        try SetupInstallation.verifyAndStart(configuration: configuration)
     }
 
     private static func authorize(

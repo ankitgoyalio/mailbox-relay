@@ -6,6 +6,74 @@ import Testing
 extension CLIIntegrationTests {
     struct ActivationCLITests {
         @Test
+        func changedGrantsTriggerReadOnlyRevalidationUntilExplicitApproval() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            var configuration = RelayConfiguration(server.baseURL)
+            let config = try RelayCLI(configuration)
+            let evidence = try mailboxEvidence(config).path
+            try config.success("activate", "--approve", "--fixture-evidence", evidence)
+            mailbox.history[HistoryPage("100")] = GmailResponse(
+                200,
+                ["historyId": "105", "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]]
+            )
+            configuration.fixture?["primary"] = ["accessToken": "rejected", "scopes": [scopePrefix + "gmail.metadata"]]
+            try configuration.write(to: config.config)
+            try #expect(config.run("sync").status != 0)
+            try #expect(config.success("status").contains("Health: Failed"))
+            configuration.fixture?["primary"] = ["accessToken": "renewed", "scopes": [scopePrefix + "gmail.metadata"]]
+            try configuration.write(to: config.config)
+            for _ in 0..<2 {
+                server.clearRequests()
+                let paused = try config.success("sync")
+                #expect(paused.contains("Health: Paused"))
+                #expect(paused.contains("Checkpoint: 100"))
+                #expect(paused.contains("Last successful run: none"))
+                try #expect(config.success("status").contains("Health: Paused"))
+                #expect(server.requests.map(\.path) == [profilePath, profilePath])
+                #expect(server.requests.allSatisfy { $0.method == "GET" })
+            }
+            _ = try mailboxEvidence(config)
+            try config.success("activate", "--approve", "--fixture-evidence", evidence)
+            try #expect(config.success("sync").contains("Checkpoint: 105"))
+            try #expect(gmailWrites(server.requests) == [["removeLabelIds": ["UNREAD"]]])
+        }
+
+        @Test
+        func renewedApprovalKeepsPendingUpdatesAndReplaysChangesSinceTheSavedCheckpoint() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            var configuration = RelayConfiguration(server.baseURL)
+            let config = try RelayCLI(configuration)
+            let evidence = try mailboxEvidence(config).path
+            let activate = ["activate", "--approve", "--fixture-evidence", evidence]
+            try config.success(activate)
+            mailbox.searches["existing@example.test"] = nil
+            mailbox.history[HistoryPage("100")] = GmailResponse(
+                200,
+                ["historyId": "105", "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]]
+            )
+            try #require(config.success("sync").contains("Pending updates: 1"))
+            let before = try config.success("status")
+
+            mailbox.currentHistoryID = "110"
+            mailbox.history[HistoryPage("105")] = GmailResponse(
+                200,
+                ["historyId": "110", "history": [["id": "110", "labelsAdded": [label("p-unread", "UNREAD")]]]]
+            )
+            configuration.fixture?["primary"] = ["accessToken": "renewed", "scopes": [scopePrefix + "gmail.metadata"]]
+            try configuration.write(to: config.config)
+            try #expect(config.run(activate).status != 0)
+            _ = try mailboxEvidence(config)
+            server.clearRequests()
+            try #expect(config.success(activate) == before)
+            #expect(server.requests.map(\.path) == [profilePath, profilePath])
+            mailbox.searches["existing@example.test"] = [["s-read"]]
+            try #expect(config.success("sync").contains("Checkpoint: 110"))
+            try #expect(gmailWrites(server.requests) == [["removeLabelIds": ["UNREAD"]], ["addLabelIds": ["UNREAD"]]])
+        }
+
+        @Test
         func syncStartsAtActivationAndNeverAppliesTheOldQueueOrMismatches() throws {
             let mailbox = ActivationMailbox()
 
@@ -284,6 +352,9 @@ private class ActivationMailbox: ApplyMailbox {
     }
 
     override func respond(_ request: GmailRequest) -> GmailResponse {
+        if request.token == "renewed" {
+            return respond(GmailRequest(request.method, request.target, "Bearer \(primaryToken)", body: request.body))
+        }
         if !inventoryAvailable, request.path == messagesPath, request.token == primaryToken {
             return GmailResponse(503)
         }

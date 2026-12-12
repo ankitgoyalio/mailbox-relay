@@ -7,17 +7,21 @@ struct StateBinding {
     let primaryEmail: String
     let secondaryEmail: String
     let service: String
+    let fixtureApprovalFingerprint: String?
 
     init(configuration: RelayConfiguration) {
         primaryEmail = configuration.primaryEmail.lowercased()
         secondaryEmail = configuration.secondaryEmail.lowercased()
         service = configuration.fixture.map {
             "fixture:\($0.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")))"
-        } ?? (configuration.runAtLogin == true ? "live:login" : "live")
-    }
-
-    var fingerprint: String {
-        sha256(Data([primaryEmail, secondaryEmail, service].joined(separator: "\0").utf8))
+        } ?? "live:login"
+        // Grant rotation invalidates fixture evidence, while the SQLite binding stays with the mailbox pair.
+        if let fixture = configuration.fixture {
+            let fields = [primaryEmail, secondaryEmail, service, fixture.primary?.accessToken ?? "", fixture.secondary?.accessToken ?? ""]
+            fixtureApprovalFingerprint = sha256(Data(fields.joined(separator: "\0").utf8))
+        } else {
+            fixtureApprovalFingerprint = nil
+        }
     }
 }
 
@@ -166,8 +170,8 @@ struct RelayState {
                             [update.primaryID]) { _ in true }.isEmpty
     }
 
-    func recordMissingCounterpart(for update: PendingUpdate) throws {
-        try database.run("UPDATE pending_updates SET counterpart_missing = 1 WHERE primary_id = ?", [update.primaryID])
+    func setCounterpartMissing(_ missing: Bool, for update: PendingUpdate) throws {
+        try database.run("UPDATE pending_updates SET counterpart_missing = ? WHERE primary_id = ?", [missing ? "1" : "0", update.primaryID])
     }
 
     func complete(_ update: PendingUpdate, outcome: ApplyOutcome? = nil, reason: String? = nil) throws {
@@ -253,8 +257,14 @@ struct RelayState {
         return try database.query("SELECT approval FROM relay_activation WHERE singleton = 1") { $0.text(0) }.first ?? nil
     }
 
+    func renewApproval(_ fingerprint: String) throws {
+        // Resume from the existing checkpoint so history accumulated during the pause is replayed.
+        try database.run("UPDATE relay_activation SET approval = ? WHERE singleton = 1", [fingerprint])
+    }
+
     func activate(from fresh: FreshCheckpoint, approval: String) throws {
         try database.transaction {
+            guard try activation() == nil else { throw RelayFailure("Sync is already active. Renew approval instead.") }
             try database.execute("""
                 CREATE TABLE IF NOT EXISTS relay_activation (
                     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -266,7 +276,6 @@ struct RelayState {
             try installFreshCheckpoint(fresh, at: nil)
             try database.run("""
                 INSERT INTO relay_activation (singleton, approval) VALUES (1, ?)
-                ON CONFLICT (singleton) DO UPDATE SET approval = excluded.approval
                 """, [approval])
         }
     }
