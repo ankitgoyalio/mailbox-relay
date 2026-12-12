@@ -73,8 +73,7 @@ force an error. Investigate sustained pressure before release and retain backoff
   environment. Compare each file's `installed.project_id` and `installed.client_id`
   privately with its selected console project and Desktop client. Compare the
   two projects side by side and verify **both** IDs differ across environments.
-- Once [#16](https://github.com/ankitgoyalio/mailbox-relay/issues/16) defines the
-  build inputs, have the maintainer populate separate GitHub Actions repository
+- Have the maintainer populate separate GitHub Actions repository
   secrets through Settings → Secrets and variables → Actions. Map only the
   matching input into each trusted build. Keep production out of development,
   pull requests and fixtures. Verify selection with dummy clients first.
@@ -82,6 +81,36 @@ force an error. Investigate sustained pressure before release and retain backoff
 - Treat shipped Desktop material as extractable. Never send mailbox grants,
   authorization codes, Keychain contents or tokens to CI. Keep downloads out
   of logs, caches and artifacts. Remove temporary copies after secure transfer.
+
+## Build a configured relay on macOS
+
+Use Python 3 and Swift 6. Pass the environment, one private Google Desktop
+download and a separate output directory. Contributors can supply their own
+download at any explicit path. The wizard filenames `development.json` and
+`production.json` are reserved for their respective environments. Google
+downloads do not identify the relay environment, so verify the project and
+client IDs privately before building.
+
+```fish
+python3 Deployment/build.py development /private/path/development.json .build/configured-dev
+python3 Deployment/build.py production /private/path/production.json .build/configured-prod
+```
+
+Each command builds only the release relay and writes `mbrelay` to the given
+directory after an offline check of both consent and token requests. A failed
+build leaves any previous binary in place. Stop on a nonzero exit. To repeat
+the check on a development binary, run
+`.build/configured-dev/mbrelay --verify-oauth-client < /private/path/development.json`.
+Success is silent. Run `python3 Tests/Deployment/test_build.py` for both dummy
+builds without any private inputs.
+
+Only the installed project ID, client ID and client secret are embedded.
+The executable is extractable. Keep the download outside the checkout.
+For an official build, materialize only the selected input in a private
+temporary file and delete it after the build. Never pass JSON on the command
+line. Use the matching helper build and [signing steps](deployment-validation.md).
+Configured installations use `enroll-login` without client paths for both roles.
+Plain SwiftPM builds retain the manual flow during private validation.
 
 ## Redacted evidence
 
