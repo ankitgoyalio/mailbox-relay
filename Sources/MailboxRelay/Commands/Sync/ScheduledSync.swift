@@ -29,14 +29,19 @@ enum ScheduledSync {
             }
             if status.activation != fingerprint {
                 if let deployment, let liveApproval, deployment.bootSession != liveApproval.observedBoot {
-                    throw RelayFailure("New live activation requires evidence from the current post-reboot session.")
+                    throw RelayFailure("Live approval requires evidence from the current boot session.")
                 }
                 let mailboxes = try await GmailAccess.verify(
                     configuration: configuration, expectedCredentialFingerprint: liveApproval?.credentialFingerprint
                 )
-                let fresh = try await FreshCheckpoint.capture(using: mailboxes)
-                try liveApproval?.requireUnchanged()
-                try state.activate(from: fresh, approval: fingerprint)
+                if status.activation == nil {
+                    let fresh = try await FreshCheckpoint.capture(using: mailboxes)
+                    try liveApproval?.requireUnchanged()
+                    try state.activate(from: fresh, approval: fingerprint)
+                } else {
+                    try liveApproval?.requireUnchanged()
+                    try state.renewApproval(fingerprint)
+                }
             } else {
                 try liveApproval?.requireCredentials()
             }
@@ -48,12 +53,8 @@ enum ScheduledSync {
         if configuration.fixture != nil {
             try requireFixturePaths(configPath)
         } else {
-            if configuration.runAtLogin == true {
-                try LoginDeployment.requireDesktopUser()
-            } else {
-                try LiveDeployment.requireServiceIdentity()
-            }
-            try LiveDeployment.requireDaemon()
+            _ = try LoginDeployment.capture(configuration: configuration, configPath: configPath)
+            try LiveDeployment.requireLaunchdParent()
         }
         try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, createState in
             let status = try state?.status() ?? RelayStatus(progress: .empty, pending: [])
@@ -61,25 +62,35 @@ enum ScheduledSync {
                 try printStatus(status, fixture: configuration.fixture != nil)
                 return
             }
-            guard status.activation != nil, let state else {
+            func verifyReadOnly(pause: String? = nil) async throws {
                 do {
-                    try await verifyInactive(configuration: configuration, configPath: configPath)
+                    if configuration.fixture != nil {
+                        _ = try await GmailAccess.verify(configuration: configuration)
+                    } else {
+                        try await LiveDeployment.verify(configuration: configuration, configPath: configPath)
+                    }
                     try state?.finishScheduledRun()
                 } catch {
                     try (state ?? createState()).recordScheduledFailure(failureMessage(for: error))
                     throw error
                 }
-                if configuration.fixture != nil { try (state?.status() ?? status).printReport() }
+                if configuration.fixture != nil || pause != nil {
+                    var verified = try state?.status() ?? status
+                    verified.pause = pause
+                    try printStatus(verified, fixture: configuration.fixture != nil)
+                }
+            }
+
+            guard status.activation != nil, let state else {
+                try await verifyReadOnly()
                 return
             }
             let approval: LiveApproval?
             do {
                 approval = try currentApproval(status: status, configuration: configuration, configPath: configPath)
-                try approval?.requireCredentials()
             } catch {
-                var paused = status
-                paused.pause = error.localizedDescription
-                try printStatus(paused, fixture: configuration.fixture != nil)
+                // Refresh evidence without advancing the checkpoint or draining the queue.
+                try await verifyReadOnly(pause: error.localizedDescription)
                 return
             }
 
@@ -106,14 +117,6 @@ enum ScheduledSync {
         }
     }
 
-    private static func verifyInactive(configuration: RelayConfiguration, configPath: String) async throws {
-        if configuration.fixture != nil {
-            _ = try await GmailAccess.verify(configuration: configuration)
-        } else {
-            try await LiveDeployment.verify(configuration: configuration, configPath: configPath)
-        }
-    }
-
     private static func failureMessage(for error: any Error) -> String {
         if let http = error as? GmailHTTPError { return http.localizedDescription }
         if let advanced = error as? PrimaryHistoryAdvanced { return advanced.localizedDescription }
@@ -122,12 +125,12 @@ enum ScheduledSync {
 
     static func status(configuration: RelayConfiguration, configPath: String) throws -> RelayStatus {
         var status = try RelayState.readStatus(configuration: configuration, configPath: configPath)
-        guard configuration.fixture == nil, status.progress.historyGap == nil else { return status }
+        guard status.progress.historyGap == nil else { return status }
         if status.activation == nil {
-            status.pause = "Waiting for operator activation."
+            if configuration.fixture == nil { status.pause = "Waiting for operator activation." }
         } else {
             do {
-                try currentApproval(status: status, configuration: configuration, configPath: configPath)?.requireCredentials()
+                _ = try currentApproval(status: status, configuration: configuration, configPath: configPath)
             } catch {
                 status.pause = error.localizedDescription
             }
@@ -139,12 +142,16 @@ enum ScheduledSync {
         status: RelayStatus, configuration: RelayConfiguration, configPath: String
     ) throws -> LiveApproval? {
         guard let deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath) else {
+            guard status.activation == StateBinding(configuration: configuration).fixtureApprovalFingerprint else {
+                throw RelayFailure("Fixture grants changed. Validate and approve again to resume sync.")
+            }
             return nil
         }
         let approval = try LiveApproval.load(deployment: deployment)
         guard status.activation == approval.fingerprint else {
-            throw RelayFailure("Live approval changed. Explicitly activate again to establish a fresh checkpoint.")
+            throw RelayFailure("Live approval changed. Review the evidence and run activate --approve to resume from the saved checkpoint.")
         }
+        try approval.requireCredentials()
         return approval
     }
 
@@ -152,8 +159,8 @@ enum ScheduledSync {
         guard let path else {
             throw RelayFailure("Fixture activation requires --fixture-evidence from validate-mailboxes.")
         }
-        let binding = StateBinding(configuration: configuration).fingerprint
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+        guard let binding = StateBinding(configuration: configuration).fixtureApprovalFingerprint,
+              let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
               let report = try? evidenceDecoder().decode(MailboxValidation.Report.self, from: data),
               report.checksPassed, report.environment == "fixture", report.deployment == nil,
               report.credentialFingerprint == nil, report.fixtureBinding == binding else {
@@ -164,7 +171,7 @@ enum ScheduledSync {
 
     private static func requireFixturePaths(_ configPath: String) throws {
         let path = URL(fileURLWithPath: configPath).resolvingSymlinksInPath().path
-        guard path != DeploymentStamp.configPath, path != LoginDeployment.configPath else {
+        guard path != LoginDeployment.configPath else {
             throw RelayFailure("The installed deployment configuration requires live Gmail.")
         }
     }

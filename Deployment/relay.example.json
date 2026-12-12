@@ -1,5 +1,5 @@
 {
   "primaryEmail": "primary@example.test",
   "secondaryEmail": "secondary@example.test",
-  "statePath": "/var/db/mailbox-relay/relay.sqlite3"
+  "runAtLogin": true
 }

@@ -8,7 +8,7 @@ enum Poll {
         let deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
         try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
             if deployment != nil, try state.activation() != nil {
-                throw RelayFailure("Live poll is available before activation. Active intake runs through the system LaunchDaemon.")
+                throw RelayFailure("Live poll is available before activation. After activation, the scheduled sync handles intake.")
             }
             try await HistoryIntake.poll(state: state, at: configuration.fixture?.now) {
                 try await GmailAccess.verify(configuration: configuration)

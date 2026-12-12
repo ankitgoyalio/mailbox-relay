@@ -16,7 +16,8 @@ that message.
 An empty exact-match lookup leaves the update pending for up to one hour from
 the time it was queued. At or after that deadline, an empty lookup or a late
 match for a known missing counterpart records an unmatched update. A Gmail
-error leaves the update pending. Another eligible Primary change starts a new
+error leaves the update pending. Once a match is found in time, a failed
+write can be retried after the deadline. Each retry checks the pair again. Another eligible Primary change starts a new
 lookup window.
 
 Run `mailbox-relay --config PATH status` to see the current pending count and

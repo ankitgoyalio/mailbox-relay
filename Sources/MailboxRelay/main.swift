@@ -83,6 +83,10 @@ do {
     let command = try CLICommand.parse(arguments)
 
     let configuration = try RelayConfiguration.load(from: path)
+    // These read-only commands do not otherwise need a deployment stamp.
+    if [.verifyAuth, .preview, .validationCheckpoint, .recoveryReport].contains(command) {
+        _ = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: path)
+    }
     switch command {
         case .verifyDeployment:
             try await LiveDeployment.verify(configuration: configuration, configPath: path)

@@ -7,7 +7,8 @@ let package = Package(
     platforms: [.macOS(.v13)],
     products: [.executable(name: "mailbox-relay", targets: ["MailboxRelay"])],
     targets: [
-        .executableTarget(name: "MailboxRelay"),
+        .systemLibrary(name: "CLoginKeychain"),
+        .executableTarget(name: "MailboxRelay", dependencies: ["CLoginKeychain"]),
         .testTarget(name: "MailboxRelayTests", dependencies: ["MailboxRelay"]),
         .testTarget(name: "MailboxRelayIntegrationTests", dependencies: ["MailboxRelay"])
     ]

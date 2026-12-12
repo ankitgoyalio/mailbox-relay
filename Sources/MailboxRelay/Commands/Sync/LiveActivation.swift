@@ -19,30 +19,21 @@ struct LiveApproval {
     static func digestContextsCovered(
         local: Set<String>, cloud: [String: CloudDigestContext], probed: Set<String>
     ) -> Bool {
-        let cloudNames = Set(cloud.keys)
-        let names = local.union(cloudNames)
-        return !names.isEmpty && names.allSatisfy { !$0.isEmpty }
-            && local == probed && local.isDisjoint(with: cloudNames)
-            && cloud.values.allSatisfy(\.isolated)
+        local.isEmpty && probed.isEmpty && !cloud.isEmpty
+            && cloud.allSatisfy { !$0.key.isEmpty && $0.value.isolated }
     }
 
     private struct Observations: Decodable {
-        let priorBootSession: UUID?
-        let launchDaemonVerified: Bool?
-        let noDesktopLoginBeforeVerification: Bool?
-        let launchAgentVerified: Bool?
+        let launchAgentVerified: Bool
         let durableGrantsVerified: Bool
         let deliveryPathsAndActionsVerified: Bool
         let previewReviewed: Bool
         let ambiguitySkipVerified: Bool
-        let digestContexts: [String: UInt32]
+        let digestContexts: [String: UInt32]?
         let cloudDigestContexts: [String: CloudDigestContext]?
 
-        func reviewed(login: Bool) -> Bool {
-            let serviceVerified = login
-                ? launchAgentVerified == true && digestContexts.isEmpty
-                : launchDaemonVerified == true && noDesktopLoginBeforeVerification == true && priorBootSession != nil
-            return serviceVerified && durableGrantsVerified
+        var reviewed: Bool {
+            launchAgentVerified && durableGrantsVerified
                 && deliveryPathsAndActionsVerified && previewReviewed && ambiguitySkipVerified
         }
     }
@@ -52,65 +43,56 @@ struct LiveApproval {
         let approved: Bool
         let authentication: LiveDeployment.Evidence
         let mailboxes: MailboxValidation.Report
-        let digestProbes: [String: KeychainProbe]
+        let digestProbes: [String: Never]?
         let observations: Observations
     }
 
     let fingerprint: String
     let credentialFingerprint: String
     let observedBoot: String
-    private let login: Bool
 
-    static func read(_ filename: String, login: Bool) throws -> Data {
-        if login { return try LoginDeployment.readPrivateFile(LoginDeployment.directory + "/" + filename) }
-        return try ProtectedDeploymentFile.read(DeploymentStamp.directory + "/" + filename)
+    static func read(_ filename: String) throws -> Data {
+        try LoginDeployment.readPrivateFile(LoginDeployment.directory + "/" + filename)
     }
 
     static func load(deployment: DeploymentStamp) throws -> Self {
-        let login = deployment.loginUID != nil
-        guard let data = try? read("sync-approval.json", login: login),
+        guard let data = try? read("sync-approval.json"),
               let record = try? evidenceDecoder().decode(Record.self, from: data),
-              record.schemaVersion == 1, record.approved, record.observations.reviewed(login: login) else {
+              record.schemaVersion == 1, record.approved, record.observations.reviewed else {
             throw invalid
         }
 
         let auth = record.authentication
         let mailboxes = record.mailboxes
         guard auth.schemaVersion == 2, auth.environment == "live", auth.serviceUID == getuid(),
-              auth.processID > 1, auth.consoleAtLoginWindow == !login, auth.profilesVerified,
+              auth.processID > 1, !auth.consoleAtLoginWindow, auth.profilesVerified,
               auth.verifiedScopes == LiveDeployment.scopes,
               auth.deployment.matchesDeployment(deployment),
               let boot = UUID(uuidString: auth.deployment.bootSession),
-              login || boot != record.observations.priorBootSession,
               mailboxes.checksPassed, mailboxes.environment == "live", mailboxes.fixtureBinding == nil,
               mailboxes.deployment == auth.deployment, mailboxes.observedAt >= auth.observedAt,
               mailboxes.credentialFingerprint == auth.credentialFingerprint,
               digestContextsCovered(
-                  local: Set(record.observations.digestContexts.keys),
+                  local: Set((record.observations.digestContexts ?? [:]).keys),
                   cloud: record.observations.cloudDigestContexts ?? [:],
-                  probed: Set(record.digestProbes.keys)
-              ),
-              record.observations.digestContexts.allSatisfy({ context, uid in
-                  guard let probe = record.digestProbes[context] else { return false }
-                  return probe.verifiesDenial && probe.deployment == auth.deployment && probe.observedAt >= auth.observedAt
-                      && probe.uid == uid && uid != auth.serviceUID && uid != 0
-              }) else {
+                  probed: Set((record.digestProbes ?? [:]).keys)
+              ) else {
             throw invalid
         }
         return Self(
             fingerprint: sha256(data), credentialFingerprint: auth.credentialFingerprint,
-            observedBoot: boot.uuidString, login: login
+            observedBoot: boot.uuidString
         )
     }
 
     func requireUnchanged() throws {
-        guard let data = try? Self.read("sync-approval.json", login: login), sha256(data) == fingerprint else {
+        guard let data = try? Self.read("sync-approval.json"), sha256(data) == fingerprint else {
             throw RelayFailure("The operator's live sync approval changed during the run.")
         }
     }
 
     func requireCredentials() throws {
-        guard try GmailAccess.enrolledCredentialFingerprint(login: login) == credentialFingerprint else {
+        guard try GmailAccess.enrolledCredentialFingerprint() == credentialFingerprint else {
             throw RelayFailure("The enrolled Gmail grants changed. Review new live validation before syncing.")
         }
     }

@@ -24,7 +24,7 @@ extension CLIIntegrationTests {
             let scratch = try ScratchDirectory()
             let primaryClient = try writeClient(in: scratch, "primary.json", project: "relay-primary")
             let secondaryClient = try writeClient(in: scratch, "secondary.json", project: "relay-secondary")
-            let input = "\(primary)\n\(secondary)\n\(primaryClient.path)\n\(secondaryClient.path)\n\nlater\n"
+            let input = "\(primary)\n\(secondary)\n\(primaryClient.path)\n\(secondaryClient.path)\n\n\n"
             let marker = scratch.file("browser-launched")
             for opener in ["open", "osascript", "xdg-open"] {
                 let program = scratch.file(opener)
@@ -56,8 +56,11 @@ extension CLIIntegrationTests {
             #expect(output.contains("Primary mailbox  https://www.googleapis.com/auth/gmail.metadata"))
             #expect(output.contains("Secondary mailbox  https://www.googleapis.com/auth/gmail.modify"))
             #expect(output.contains("3/3  Authorize both Gmail accounts"))
-            #expect(output.contains("Setup installs the relay service and Keychain helper if needed."))
-            #expect(output.contains("Press Enter to prepare the Mac and authorize, or type later"))
+            #expect(output.contains("Homebrew"))
+            #expect(!output.contains("legacy"))
+            #expect(!output.contains("system installation"))
+            #expect(output.contains("mailbox-relay enroll-login"))
+            #expect(!output.contains("administrator password"))
             #expect(output.contains("Google Cloud setup complete"))
             #expect(!output.contains("mailbox project ID:"))
             #expect(!output.contains("fixture-secret"))

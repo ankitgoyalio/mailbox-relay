@@ -118,7 +118,7 @@ struct MailboxValidation {
             schemaVersion: 2,
             environment: configuration.fixture == nil ? "live" : "fixture",
             deployment: deployment,
-            fixtureBinding: configuration.fixture.map { _ in StateBinding(configuration: configuration).fingerprint },
+            fixtureBinding: StateBinding(configuration: configuration).fixtureApprovalFingerprint,
             credentialFingerprint: mailboxes.credentialFingerprint,
             observedAt: Date(),
             samples: matches,

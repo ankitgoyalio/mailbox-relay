@@ -51,17 +51,20 @@ enum PendingUpdateDrain {
                     try state.complete(update, outcome: .skipped, reason: "Primary message is no longer available")
 
                 case .paired(let secondary):
-                    let previouslyMissing = try state.counterpartWasMissing(for: update)
+                    if try state.counterpartWasMissing(for: update) {
+                        guard try !lookupExpired(update, at: now()) else {
+                            try state.complete(update, outcome: .unmatched)
+                            continue
+                        }
+                        // Persist discovery before any further network call. Write retries still recheck the pair.
+                        try state.setCounterpartMissing(false, for: update)
+                    }
                     // Recheck after both mailbox lookups. Gmail has no atomic guard across accounts.
                     let profile: GmailProfile = try await mailboxes.primary.get("profile")
                     guard let current = UInt64(profile.historyId), current >= checkpoint else {
                         throw RelayFailure("Could not confirm the current Primary mailbox history checkpoint before writing.")
                     }
                     guard current == checkpoint else { throw PrimaryHistoryAdvanced() }
-                    if previouslyMissing, try lookupExpired(update, at: now()) {
-                        try state.complete(update, outcome: .unmatched)
-                        continue
-                    }
                     do {
                         try await setSecondaryUnread(secondary.id, update.isUnread)
                     } catch {
@@ -74,7 +77,7 @@ enum PendingUpdateDrain {
                     if try lookupExpired(update, at: now()) {
                         try state.complete(update, outcome: .unmatched)
                     } else {
-                        try state.recordMissingCounterpart(for: update)
+                        try state.setCounterpartMissing(true, for: update)
                     }
 
                 case .skipped(let reason):

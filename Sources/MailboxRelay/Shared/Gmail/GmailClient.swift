@@ -298,7 +298,7 @@ enum GmailAccess {
             baseURL = fixture.baseURL
             credentialFingerprint = nil
         } else {
-            let refresh = try GoogleRefresh(session: session, login: configuration.runAtLogin == true)
+            let refresh = try GoogleRefresh(session: session)
             provider = refresh
             credentialFingerprint = refresh.credentialFingerprint
             baseURL = URL(string: "https://gmail.googleapis.com")!
@@ -350,8 +350,8 @@ enum GmailAccess {
         )
     }
 
-    static func enrolledCredentialFingerprint(login: Bool) throws -> String {
-        try GoogleRefresh(session: makeSession(), login: login).credentialFingerprint
+    static func enrolledCredentialFingerprint() throws -> String {
+        try GoogleRefresh(session: makeSession()).credentialFingerprint
     }
 
     static func makeSession() -> URLSession {

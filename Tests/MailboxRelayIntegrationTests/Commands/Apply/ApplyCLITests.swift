@@ -126,6 +126,40 @@ extension CLIIntegrationTests {
         }
 
         @Test
+        func retriesFailedWriteAfterDelayedMatchCrossesLookupDeadline() throws {
+            let mailbox = ApplyMailbox()
+            var failed = false
+            let server = try FakeGmail { request in
+                if request.method == "POST", !failed {
+                    failed = true
+                    return GmailResponse(503)
+                }
+                return mailbox.response(to: request)
+            }
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["now"] = "2026-06-01T12:00:00Z"
+            let config = try RelayCLI(configuration)
+            try config.success("apply")
+            mailbox.searches.removeAll()
+            mailbox.history[HistoryPage("100")] = GmailResponse(
+                200,
+                ["historyId": "105", "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]]
+            )
+            mailbox.history[HistoryPage("105")] = GmailResponse(200, ["historyId": "105"])
+            try #require(config.success("apply").contains("Pending updates: 1"))
+            mailbox.searches["existing@example.test"] = [["s-read"]]
+            configuration.fixture?["now"] = "2026-06-01T12:59:00Z"
+            try configuration.write(to: config.config)
+            try #require(config.run("apply").stderr.contains("HTTP 503"))
+            configuration.fixture?["now"] = "2026-06-01T13:01:00Z"
+            try configuration.write(to: config.config)
+            let status = try config.success("apply")
+            #expect(status.contains("Pending updates: 0"))
+            #expect(status.contains("Unmatched updates: 0"))
+            #expect(mailbox.secondary["s-read"]?.labels == ["STARRED"])
+        }
+
+        @Test
         func transientLookupFailureDoesNotMarkACounterpartMissing() throws {
             let mailbox = ApplyMailbox()
             var searchFailure = true

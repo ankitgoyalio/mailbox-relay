@@ -40,19 +40,19 @@ mailbox. Subsequent polls read all history pages and record the latest read or
 unread transition for each affected message. Initial delivery and preview
 mismatches leave the queue untouched. Polling uses Gmail reads only.
 
-Before live activation, run `poll` as the dedicated service user with the
-installed relay and its enrolled System Keychain grants.
+For live commands use the installed Homebrew executable and login Keychain
+grants as the signed-in desktop account. Run `poll` only before activation.
 
 ```fish
-sudo -u _mailboxrelay /Library/MailboxRelay/mailbox-relay --config /Library/MailboxRelay/relay.json poll
+mailbox-relay --config "$HOME/Library/Application Support/MailboxRelay/relay.json" poll
 ```
 
-[Activation](deployment-validation.md#approve-live-sync) establishes a fresh
-checkpoint and clears the pre-activation queue. After activation, live intake
-runs through the system LaunchDaemon.
+[First activation](deployment-validation.md#approve-live-sync) establishes a fresh
+checkpoint and clears the pre-activation queue. The Homebrew LaunchAgent then
+handles intake. Renewing approval preserves the checkpoint and queue.
 
 By default the relay stores state beside the configuration in
-`relay.json.sqlite3`. Set `statePath` to choose a different file. Relative paths
+`relay.json.sqlite3`. For fixtures, set `statePath` to choose a different file. Relative paths
 are resolved from the configuration directory. The database is tied to the two
 mailbox identities and the Gmail environment, including the origin for fixtures.
 Keep the database and its adjacent lock file in the same location while runs can
@@ -97,7 +97,7 @@ configuration. This is an example of the generated format.
 
 Use invented tokens in fixtures. The CLI accepts a numeric loopback HTTP origin
 with an explicit port and refuses HTTP redirects. Exercise the scheduled
-activation path with a passing report from the same fixture and mailbox pair.
+activation path with a passing report from the same fixture, grants and mailbox pair.
 
 ```sh
 .build/debug/mailbox-relay --config relay.json validate-mailboxes plan.json > mailboxes.json
@@ -105,5 +105,5 @@ activation path with a passing report from the same fixture and mailbox pair.
 .build/debug/mailbox-relay --config relay.json sync
 ```
 
-For live OAuth, Keychain enrollment and post-reboot checks, follow the
+For live OAuth, Keychain enrollment and LaunchAgent checks, follow the
 [deployment and validation guide](deployment-validation.md).

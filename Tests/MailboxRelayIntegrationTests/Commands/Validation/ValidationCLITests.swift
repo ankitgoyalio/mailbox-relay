@@ -116,19 +116,19 @@ extension CLIIntegrationTests {
             let result = try relay.run("poll")
 
             #expect(result.status != 0)
-            #expect(result.stderr.contains("System Keychain lookup was not attempted"))
+            #expect(result.stderr.contains("installed Homebrew configuration"))
             try #expect(relay.scratch.contents() == ["relay.json"])
         }
 
         @Test
-        func rejectsLiveCredentialsBeforeKeychainLookupForANonServiceUser() throws {
+        func rejectsUninstalledLiveConfigurationBeforeKeychainLookup() throws {
             var configuration = RelayConfiguration("http://127.0.0.1:8080")
             configuration.fixture = nil
             let relay = try RelayCLI(configuration)
             let result = try relay.run("verify-auth")
             #expect(result.status != 0)
             #expect(result.stdout.isEmpty)
-            #expect(result.stderr.contains("System Keychain lookup was not attempted"))
+            #expect(result.stderr.contains("installed Homebrew configuration"))
         }
 
         private func validate(

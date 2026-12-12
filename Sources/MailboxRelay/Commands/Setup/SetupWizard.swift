@@ -62,19 +62,11 @@ enum SetupWizard {
         print()
         print("3/3  Authorize both Gmail accounts")
         print()
-        print("  • Setup installs the relay service and Keychain helper if needed.")
-        print("  • Enter your Mac administrator password when macOS prompts for it.")
-        print("  • Open the Gmail consent links when they appear.")
+        print("  • Install the Homebrew service as the signed-in desktop user.")
+        print("  • Follow docs/deployment-validation.md for installation and validation.")
         print()
-        let enrollment = try response("Press Enter to prepare the Mac and authorize, or type later").lowercased()
-        if enrollment == "later" {
-            print("Google Cloud setup complete. Run setup again with the same JSON files to authorize.")
-            return
-        }
-        guard enrollment.isEmpty else { throw RelayFailure("Press Enter to prepare the Mac and authorize, or type later.") }
-
-        try await OAuthEnrollment.run(primary: primaryClient, primaryEmail: primary,
-                                      secondary: secondaryClient, secondaryEmail: secondary)
+        print("Google Cloud setup complete. Use the installed relay with your two Desktop client JSON files.")
+        print("  mailbox-relay enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON")
     }
 
     private static func stage(
