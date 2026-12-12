@@ -1,4 +1,5 @@
 import json
+import plistlib
 import subprocess
 import tempfile
 import unittest
@@ -61,6 +62,14 @@ class ConfiguredBuild(unittest.TestCase):
             relay = self.root / environment / "mbrelay"
             helper = relay.with_name("mbrelay-keychain")
             self.assertEqual(subprocess.check_output([helper, "--environment"], text=True).strip(), environment)
+            contents = relay.parent / "Mailbox Relay.app/Contents"
+            info = plistlib.loads((contents / "Info.plist").read_bytes())
+            suffix = "-dev" if environment == "development" else ""
+            self.assertEqual(info["CFBundleIdentifier"], f"io.ankitgoyal.mbrelay{suffix}.notifications")
+            self.assertEqual(info["CFBundleName"], "Mailbox Relay")
+            self.assertTrue((contents / "MacOS" / info["CFBundleExecutable"]).is_file())
+            self.assertEqual((contents / "Resources" / info["CFBundleIconFile"]).read_bytes(),
+                             (BUILD.parents[1] / "brand/Mailbox Relay.icns").read_bytes())
             path.unlink()
             setup = subprocess.run([relay, "setup"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
             self.assertEqual(setup.returncode, 1)

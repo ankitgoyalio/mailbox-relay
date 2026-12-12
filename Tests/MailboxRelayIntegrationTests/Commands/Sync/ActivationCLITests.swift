@@ -122,8 +122,16 @@ extension CLIIntegrationTests {
             mailbox.searches["existing@example.test"] = [["s-read"]]
             mailbox.history[HistoryPage("105")] = GmailResponse(200, ["historyId": "105"])
             rejected = true
-            for _ in 0..<2 {
+            #if MBRELAY_PRODUCTION
+            let command = "mbrelay"
+            #else
+            let command = "mbrelay-dev"
+            #endif
+            let alert = "Notification: Mailbox Relay — \(role.capitalized) mailbox needs access. Run \(command) reconnect \(role)."
+            for attempt in 0..<2 {
                 let failure = try relay.run("sync")
+                let alerts = failure.stdout.split(separator: "\n").filter { $0.hasPrefix("Notification:") }.map(String.init)
+                #expect(alerts == (attempt == 0 ? [alert] : []))
                 #expect(failure.status != 0)
                 let status = try relay.success("status")
                 #expect(status.contains("Health: Paused"))
@@ -140,6 +148,31 @@ extension CLIIntegrationTests {
             #expect(recovered.contains("Pending updates: 0"))
             #expect(!recovered.contains("reconnect"))
             #expect(server.requests.contains { $0.path.hasSuffix("/s-read/modify") })
+            rejected = true
+            try #expect(relay.run("sync").stdout.contains(alert))
+        }
+
+        @Test
+        func unresolvedSecondaryDoesNotAlertAgainAfterPrimaryBlocksVerification() throws {
+            var primaryRejected = false
+            let server = try FakeGmail { request in
+                guard request.path == "/token" else { return profiles(request) }
+                return refreshResponse(request) { account in
+                    account == "secondary" || primaryRejected ? GmailResponse(400, ["error": "invalid_grant"]) : nil
+                }
+            }
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["refresh"] = true
+            let relay = try RelayCLI(configuration)
+            try #expect(relay.run("sync").stdout.contains("Notification: Mailbox Relay — Secondary"))
+            primaryRejected = true
+            try #expect(relay.run("sync").stdout.contains("Notification: Mailbox Relay — Primary"))
+            primaryRejected = false
+            try #expect(!relay.run("sync").stdout.contains("Notification:"))
+            try #expect(relay.success("status").contains("reconnect secondary"))
+            // Primary refreshed successfully on the previous run, so its next rejection is new.
+            primaryRejected = true
+            try #expect(relay.run("sync").stdout.contains("Notification: Mailbox Relay — Primary"))
         }
 
         @Test(arguments: ["primary", "secondary"])
@@ -162,6 +195,7 @@ extension CLIIntegrationTests {
                 responses = Array(repeating: code, count: 4)
                 let failed = try relay.run("sync")
                 #expect(failed.status != 0)
+                #expect(!failed.stdout.contains("Notification:"))
                 let status = try relay.success("status")
                 #expect(status.contains("HTTP \(code)"))
                 #expect(status.contains(role.capitalized))

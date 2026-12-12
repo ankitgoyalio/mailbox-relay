@@ -25,12 +25,12 @@ name="mbrelay$suffix"
 tap="local/$name-login"
 formula="$tap/$name"
 
-for executable in mbrelay mbrelay-keychain; do
+for executable in mbrelay mbrelay-keychain "Mailbox Relay.app"; do
     codesign --verify --strict "$binaries/$executable"
 done
 if [[ $("$binaries/mbrelay" --verify-installation) != "$environment" ||
       $("$binaries/mbrelay-keychain" --environment) != "$environment" ]]; then
-    echo "Both signed executables must target $environment." >&2
+    echo "All signed components must target $environment." >&2
     exit 1
 fi
 if [[ ! -e "$directory" && ! -L "$directory" ]]; then
@@ -74,7 +74,7 @@ PY
 
 version="0.1.$(date +%s)"
 archive="$directory/mbrelay-$version.tar.gz"
-COPYFILE_DISABLE=1 tar -czf "$archive" -C "$binaries" mbrelay mbrelay-keychain
+COPYFILE_DISABLE=1 tar -czf "$archive" -C "$binaries" mbrelay mbrelay-keychain "Mailbox Relay.app"
 archive_uri=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).as_uri())' "$archive")
 digest=$(shasum -a 256 "$archive" | awk '{ print $1 }')
 

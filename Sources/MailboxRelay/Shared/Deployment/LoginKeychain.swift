@@ -33,6 +33,16 @@ enum RelayBuild {
         return relay
     }
 
+    // Notification availability must never gate sync, status or credential cleanup.
+    static func verifiedNotificationApp() -> URL? {
+        guard let relay = Bundle.main.executableURL?.resolvingSymlinksInPath() else { return nil }
+        let app = relay.deletingLastPathComponent().appendingPathComponent("Mailbox Relay.app")
+        let identifier = "io.ankitgoyal.mbrelay" + suffix
+        guard let signer = signingCertificate(relay, identifier: identifier),
+              signingCertificate(app, identifier: identifier + ".notifications") == signer else { return nil }
+        return app
+    }
+
     private static func signingCertificate(_ url: URL, identifier: String) -> Data? {
         var code: SecStaticCode?
         var info: CFDictionary?

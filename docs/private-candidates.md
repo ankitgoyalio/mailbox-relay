@@ -22,11 +22,12 @@ organization fallbacks. Review the exact commit before approving the job.
 | `RECIPIENT_CERT` | Trusted recipient’s public RSA X.509 encryption certificate in PEM format |
 
 Verify the project and recipient certificate out of band. Use the same
-signing certificate for the CLI and helper across upgrades. Their identifiers
-differ by the helper’s `.keychain` suffix and include `-dev` for development.
+signing certificate for the CLI, Keychain helper and Mailbox Relay app across
+upgrades. Append `.keychain` and `.notifications` to the CLI identifier for
+the helper and app respectively, after `-dev` for development.
 Choose the environment and a fresh numeric X.Y.Z version when dispatching.
 
-The job verifies the signed pair, installs a private file-based formula,
+The job verifies all three signatures, installs a private file-based formula,
 checks help, setup with closed input, fixture status and helper lookup, and
 registers and checks the LaunchAgent. The runner needs a GUI login session.
 The service has no live configuration and cannot sync. The job stops the
@@ -80,3 +81,19 @@ $name --help
 Real browser consent, login Keychain refresh after relaunch, activation
 and live sync require separate [deployment validation](deployment-validation.md).
 Public promotion also requires branding and restricted-scope approval.
+
+## Check reconnect alerts on the isolated Mac
+
+Use only separately authorized test accounts. After activation, invalidate
+one test grant and allow notifications when macOS asks. Confirm a single
+Mailbox Relay alert with the blue envelope icon, affected mailbox role
+and environment-specific reconnect command. Check that no account address,
+mail or credentials appear. Wait through several LaunchAgent runs and
+a login session restart. The alert should appear only once.
+
+Reconnect and verify that `status` clears the warning after a successful
+scheduled check. Repeat the incident and expect a fresh alert. Repeat with
+notifications disabled and confirm that `status` still gives the role and
+reconnect command. Delivery is best effort. A denied or unavailable alert
+is not retried during the same incident. Verify that the other environment
+remains unchanged.

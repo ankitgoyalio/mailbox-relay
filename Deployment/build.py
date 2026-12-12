@@ -36,7 +36,7 @@ def main():
     parser.add_argument("environment", choices=["development", "production"])
     parser.add_argument("client", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--with-helper", action="store_true", help="also build the matching Keychain helper")
+    parser.add_argument("--with-helper", action="store_true", help="also build the matching Keychain helper and notification app")
     args = parser.parse_args()
     name = args.client.name.lower()
     if name in {"development.json", "production.json"} and name != args.environment + ".json":
@@ -84,6 +84,7 @@ def main():
                 command.append("-DMBRELAY_PRODUCTION")
             if subprocess.run(command, cwd=source, capture_output=True).returncode:
                 sys.exit("Keychain helper build failed.")
+            subprocess.run([sys.executable, source / "Deployment/notifications.py", args.environment, args.output], check=True)
             helper.replace(args.output / helper.name)
         relay.replace(args.output / "mbrelay")
 
