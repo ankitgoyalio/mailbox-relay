@@ -88,9 +88,11 @@ do {
         let port: UInt16
         switch arguments.count {
             case 0: port = 0
+
             case 2 where arguments[0] == "--callback-port":
                 guard let value = UInt16(arguments[1]), value >= 1024 else { throw RelayFailure(usage) }
                 port = value
+
             default: throw RelayFailure(usage)
         }
         try await OAuthEnrollment.runAtLogin(paths: paths, callbackPort: port)
