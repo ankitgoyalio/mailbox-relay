@@ -1,4 +1,6 @@
-# Mailbox Relay
+<img src="brand/github.png" width="80" height="80" alt="">
+
+# Mailbox Relay (`mbrelay`)
 
 Mailbox Relay syncs read status from a Primary Gmail mailbox to a Secondary
 mailbox. Homebrew runs the relay every minute while you are signed in to

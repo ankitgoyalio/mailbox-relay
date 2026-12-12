@@ -4,6 +4,8 @@ Use this checklist for the planned [shared Desktop client](adr/0005-use-one-desk
 
 ## Prepare the production project
 
+Use the [Google Cloud project runbook](oauth-projects.md) for both environments and the private build handoff.
+
 - [ ] Test both mailbox roles in the separate development project.
 - [ ] Enable the Gmail API in the production project. Configure an External audience and one Desktop client. Keep development credentials out of the release.
 - [ ] Verify ownership of `ankitgoyal.io` in Search Console using a project owner or editor account. Add the domain to authorized domains.
