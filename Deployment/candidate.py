@@ -29,10 +29,13 @@ def package(args):
     archive = archive_path(args.directory, args.environment, args.version)
     args.directory.mkdir(mode=0o700)
     with tarfile.open(archive, "x:gz") as bundle:
-        for name in ("mbrelay", "mbrelay-keychain"):
+        for name in ("mbrelay", "mbrelay-keychain", "Mailbox Relay.app/Contents/Info.plist",
+                     "Mailbox Relay.app/Contents/MacOS/mbrelay-notify",
+                     "Mailbox Relay.app/Contents/Resources/Mailbox Relay.icns",
+                     "Mailbox Relay.app/Contents/_CodeSignature/CodeResources"):
             path = args.binaries / name
             if path.is_symlink() or not path.is_file():
-                sys.exit("Missing candidate executable.")
+                sys.exit("Missing candidate component.")
             bundle.add(path, arcname=name)
     record = dict(environment=args.environment, version=args.version, revision=revision(),
                   sha256=hashlib.sha256(archive.read_bytes()).hexdigest())

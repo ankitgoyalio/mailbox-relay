@@ -44,9 +44,10 @@ echo "Preparing temporary signing keychain"
 } >/dev/null 2>&1
 unset SIGNING_PASSWORD password
 rm "$work/signing.p12"
-for binary in mbrelay mbrelay-keychain; do
+for binary in mbrelay mbrelay-keychain "Mailbox Relay.app"; do
     identifier="io.ankitgoyal.mbrelay$suffix"
     if [[ $binary == mbrelay-keychain ]]; then identifier+=.keychain; fi
+    if [[ $binary == "Mailbox Relay.app" ]]; then identifier+=.notifications; fi
     codesign --force --options runtime --keychain "$keychain" --sign "$SIGNING_SHA1" \
         --identifier "$identifier" "$work/bin/$binary" >/dev/null 2>&1
 done
@@ -80,6 +81,7 @@ bash Deployment/smoke-cli.sh "$1" "$prefix/bin/$name"
 for binary in mbrelay mbrelay-keychain; do
     cmp "$work/bin/$binary" "$prefix/libexec/$binary"
 done
+bash Deployment/verify-signatures.sh "$1" "$prefix/libexec" "$SIGNING_SHA1"
 brew services start "$formula"
 launchctl print "$domain/$label" >/dev/null
 python3 - "$plist" "$label" "$prefix" "$config" <<'PY'

@@ -50,20 +50,22 @@ expiry. Workspace administrator restrictions can still apply. Use a new
 Personal project if your existing project is already Internal or External
 and you want to move to Personal mode. [Google Auth Platform Personal mode](https://support.google.com/cloud/answer/15544987)
 
-Keep both downloads private and outside the repository. Build both executables
+Keep both downloads private and outside the repository. Build the relay, Keychain helper and notification app
 from the checkout. These examples select development.
 
 ```fish
 swift build -c release --product mbrelay
 swiftc -O -I Sources/CLoginKeychain -o .build/release/mbrelay-keychain Deployment/KeychainTool.swift Sources/MailboxRelay/Shared/Deployment/LoginKeychain.swift
+python3 Deployment/notifications.py development .build/release
 ```
 
 For production, add `-Xswiftc -DMBRELAY_PRODUCTION` to `swift build` and
-`-DMBRELAY_PRODUCTION` to `swiftc`. Keep the two sets of binaries separate.
-Sign both executables with the same stable certificate. Use the relay identifier
-in the table and append `.keychain` for its helper. Verify the pair with
+`-DMBRELAY_PRODUCTION` to `swiftc`, and pass `production` to the notification build. Keep the two sets of binaries separate.
+Sign all three components with the same stable certificate. Use the relay identifier
+in the table and append `.keychain` for its helper and `.notifications` for
+the app. Sign the whole app bundle. Verify the installation with
 `.build/release/mbrelay --verify-installation` before installation.
-Place the signed `mbrelay` and `mbrelay-keychain` executables in
+Place the signed `mbrelay`, `mbrelay-keychain` and `Mailbox Relay.app` in
 one directory. Make a private copy of [the example configuration](../Deployment/relay.example.json)
 and set both mailbox addresses, or reuse a configuration for that pair.
 

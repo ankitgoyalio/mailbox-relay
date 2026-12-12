@@ -244,10 +244,11 @@ struct RelayState {
     }
 
     func clearRejectedGrant() throws {
-        if try rejectedGrant() != nil { try database.execute("DELETE FROM rejected_grant") }
+        if try rejectedGrant() != nil { try database.execute("DELETE FROM rejected_grant; DROP TABLE IF EXISTS reconnect_notices") }
     }
 
-    func recordScheduledFailure(_ message: String, rejected: MailboxRole?) throws {
+    // Claim delivery before invoking macOS so a denied or interrupted request cannot repeat every minute.
+    func recordScheduledFailure(_ message: String, rejected: MailboxRole?) throws -> MailboxRole? {
         try database.transaction {
             try database.execute("""
                 CREATE TABLE IF NOT EXISTS scheduled_sync_failure (
@@ -259,12 +260,21 @@ struct RelayState {
                 try database.execute("CREATE TABLE IF NOT EXISTS rejected_grant (singleton INTEGER PRIMARY KEY, role TEXT NOT NULL)")
                 try database.run("INSERT OR REPLACE INTO rejected_grant VALUES (1, ?)", [rejected.rawValue])
                 try database.execute("DELETE FROM scheduled_sync_failure")
-                return
+                try database.execute("CREATE TABLE IF NOT EXISTS reconnect_notices (role TEXT PRIMARY KEY)")
+                // Scheduled verification refreshes Primary first. A rejected Secondary
+                // therefore confirms Primary recovered, but the reverse is unknown.
+                if rejected == .secondary {
+                    try database.run("DELETE FROM reconnect_notices WHERE role = ?", [MailboxRole.primary.rawValue])
+                }
+                return try database.query(
+                    "INSERT OR IGNORE INTO reconnect_notices VALUES (?) RETURNING role", [rejected.rawValue]
+                ) { _ in rejected }.first
             }
             try database.run("""
                 INSERT INTO scheduled_sync_failure (singleton, message) VALUES (1, ?)
                 ON CONFLICT (singleton) DO UPDATE SET message = excluded.message
                 """, [message])
+            return nil
         }
     }
 

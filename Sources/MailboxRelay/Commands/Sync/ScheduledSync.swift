@@ -63,6 +63,22 @@ enum ScheduledSync {
                 try printStatus(status, fixture: configuration.fixture != nil, log: log)
                 return
             }
+            func recordFailure(_ error: any Error, in state: RelayState) throws {
+                let rejected = (error as? RejectedGrant)?.role
+                guard let role = try state.recordScheduledFailure(failureMessage(for: error), rejected: rejected),
+                      let notice = ReconnectNotice(role.rawValue) else { return }
+                if configuration.fixture != nil {
+                    print("Notification: \(notice.title) — \(notice.body)")
+                } else if let app = RelayBuild.verifiedNotificationApp() {
+                    let launch = Process()
+                    launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                    launch.arguments = ["-g", "-n", app.path, "--args", notice.role]
+                    launch.standardError = FileHandle.nullDevice
+                    try? launch.run()
+                    if launch.isRunning { launch.waitUntilExit() }
+                }
+            }
+
             func verifyReadOnly(pause: String? = nil) async throws {
                 do {
                     if configuration.fixture != nil {
@@ -72,7 +88,7 @@ enum ScheduledSync {
                     }
                     try state?.finishScheduledRun()
                 } catch {
-                    try (state ?? createState()).recordScheduledFailure(failureMessage(for: error), rejected: (error as? RejectedGrant)?.role)
+                    try recordFailure(error, in: state ?? createState())
                     throw error
                 }
                 if configuration.fixture != nil || pause != nil {
@@ -95,12 +111,13 @@ enum ScheduledSync {
                 return
             }
 
+            var grantsVerified = false
             do {
                 try await SyncRun.run(state: state, at: configuration.fixture?.now) {
                     let verified = try await GmailAccess.verify(
                         configuration: configuration, expectedCredentialFingerprint: approval?.credentialFingerprint
                     )
-                    try state.clearRejectedGrant()
+                    grantsVerified = true
                     return verified
                 } setSecondaryUnread: { mailboxes, id, isUnread in
                     if let approval {
@@ -111,8 +128,9 @@ enum ScheduledSync {
                 }
                 try state.finishScheduledRun(at: configuration.fixture?.now ?? Date())
             } catch {
+                if grantsVerified, !(error is RejectedGrant) { try state.clearRejectedGrant() }
                 if try state.progress().historyGap == nil {
-                    try state.recordScheduledFailure(failureMessage(for: error), rejected: (error as? RejectedGrant)?.role)
+                    try recordFailure(error, in: state)
                 }
                 throw error
             }

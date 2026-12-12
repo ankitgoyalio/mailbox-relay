@@ -61,6 +61,9 @@ do {
     }
     if arguments == ["--verify-installation"] {
         try LoginDeployment.verifyInstallation()
+        guard RelayBuild.verifiedNotificationApp() != nil else {
+            throw RelayFailure("Expected a matching signed Mailbox Relay notification app.")
+        }
         print(RelayBuild.environment)
         exit(0)
     }

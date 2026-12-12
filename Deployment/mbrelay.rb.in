@@ -9,7 +9,7 @@ class __CLASS__ < Formula
   depends_on :macos
 
   def install
-    libexec.install "mbrelay", "mbrelay-keychain"
+    libexec.install "mbrelay", "mbrelay-keychain", "Mailbox Relay.app"
     bin.install_symlink libexec/"mbrelay" => "mbrelay__SUFFIX__"
   end
 

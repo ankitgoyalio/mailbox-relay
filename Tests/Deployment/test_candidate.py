@@ -18,6 +18,13 @@ class Candidate(unittest.TestCase):
         self.root = Path(scratch.name)
         for name in ("mbrelay", "mbrelay-keychain", "development.json"):
             (self.root / name).write_text("dummy-" + name)
+        self.app_files = ["Mailbox Relay.app/Contents/" + name for name in (
+            "Info.plist", "MacOS/mbrelay-notify", "Resources/Mailbox Relay.icns", "_CodeSignature/CodeResources")]
+        for name in self.app_files:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("dummy-" + name)
+        (self.root / "Mailbox Relay.app/private.json").write_text("exclude")
         self.archive_name = "mbrelay-dev-1.2.3.tar.gz"
 
     def package(self):
@@ -25,11 +32,11 @@ class Candidate(unittest.TestCase):
                         "1.2.3", self.root, self.root / "candidate"], check=True)
         return self.root / "candidate"
 
-    def test_archive_has_only_executables_and_traceable_checksum(self):
+    def test_archive_includes_only_signed_components_and_traceable_checksum(self):
         directory = self.package()
         archive = directory / self.archive_name
         with tarfile.open(archive) as package:
-            self.assertEqual(sorted(package.getnames()), ["mbrelay", "mbrelay-keychain"])
+            self.assertCountEqual(package.getnames(), ["mbrelay", "mbrelay-keychain", *self.app_files])
         record = json.loads((directory / "manifest.json").read_text())
         self.assertEqual(record, {
             "environment": "development", "version": "1.2.3",
@@ -44,6 +51,7 @@ class Candidate(unittest.TestCase):
         archive = directory / self.archive_name
         self.assertIn(f'url "{archive.resolve().as_uri()}"', formula)
         self.assertIn(f'sha256 "{hashlib.sha256(archive.read_bytes()).hexdigest()}"', formula)
+        self.assertIn('libexec.install "mbrelay", "mbrelay-keychain", "Mailbox Relay.app"', formula)
         self.assertIn('name macos: "sh.brew.mbrelay-dev"', formula)
         self.assertIn('run [opt_libexec/"mbrelay", "--config", directory/"relay.json", "sync"]', formula)
         self.assertIn('assert_equal "development"', formula)
