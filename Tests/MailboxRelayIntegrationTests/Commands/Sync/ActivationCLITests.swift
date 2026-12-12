@@ -302,6 +302,29 @@ extension CLIIntegrationTests {
             )
         }
 
+        @Test(.enabled(if: ProcessInfo.processInfo.environment["MBRELAY_PRODUCTION_BIN"] != nil))
+        func productionRejectsDevelopmentApprovalAndState() throws {
+            let binary = try #require(ProcessInfo.processInfo.environment["MBRELAY_PRODUCTION_BIN"])
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            let development = try RelayCLI(RelayConfiguration(server.baseURL))
+            let production = try RelayCLI(RelayConfiguration(server.baseURL))
+            func runProduction(_ relay: RelayCLI, _ arguments: [String]) throws -> CLIResult {
+                try RelayProcess(["--config", relay.config.path] + arguments,
+                                 executable: URL(fileURLWithPath: binary)).wait()
+            }
+            let evidence = try mailboxEvidence(development)
+            let activate = ["activate", "--approve", "--fixture-evidence", evidence.path]
+            let before = try development.success(activate)
+            #expect(before.contains("Environment: development"))
+            try #expect(runProduction(production, activate).status != 0)
+            try #expect(runProduction(development, ["status"]).status != 0)
+            let status = try runProduction(production, ["sync"]).successful()
+            #expect(status.contains("Environment: production"))
+            #expect(status.contains("Activation: inactive"))
+            try #expect(development.success("status") == before)
+        }
+
         private func mailboxEvidence(_ relay: RelayCLI) throws -> URL {
             let plan = relay.scratch.file("plan.json")
             try writeValidationPlan(

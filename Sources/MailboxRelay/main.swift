@@ -3,6 +3,7 @@
 import Foundation
 
 let usage = """
+    Environment: \(RelayBuild.environment)
     Usage: mailbox-relay setup
            mailbox-relay enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON [--callback-port PORT]
            mailbox-relay --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
@@ -54,6 +55,10 @@ do {
     var arguments = Array(CommandLine.arguments.dropFirst())
     if arguments == ["--help"] || arguments == ["-h"] {
         print(usage)
+        exit(0)
+    }
+    if arguments == ["--environment"] {
+        print(RelayBuild.environment)
         exit(0)
     }
     if arguments == ["setup"] {

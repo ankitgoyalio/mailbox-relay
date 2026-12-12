@@ -12,6 +12,7 @@ enum SetupWizard {
 
     static func run() async throws {
         print("Mailbox Relay · Google OAuth setup")
+        print("Environment: \(RelayBuild.environment)")
         print()
         print("Open the links and check the Google account and project before editing.")
         print("Press Ctrl+C to quit.")

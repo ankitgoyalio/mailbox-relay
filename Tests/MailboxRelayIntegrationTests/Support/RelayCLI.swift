@@ -90,10 +90,11 @@ final class RelayProcess {
         directory: URL? = nil,
         input: String = "",
         environment: [String: String]? = nil,
+        executable: URL? = nil,
         terminal: FileHandle? = nil
     ) throws {
         scratch = try ScratchDirectory()
-        process.executableURL = try Self.executable()
+        process.executableURL = try executable ?? Self.executable()
         process.arguments = arguments
         process.currentDirectoryURL = directory
         process.environment = environment

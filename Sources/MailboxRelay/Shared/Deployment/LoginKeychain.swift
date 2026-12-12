@@ -5,8 +5,19 @@ import CLoginKeychain
 import Foundation
 import Security
 
+// Compiled into both the relay and its separately signed Keychain helper.
+enum RelayBuild {
+    #if MBRELAY_PRODUCTION
+    static let environment = "production"
+    static let suffix = ""
+    #else
+    static let environment = "development"
+    static let suffix = "-dev"
+    #endif
+}
+
 enum LoginKeychain {
-    static let service = "io.ankitgoyal.mailbox-relay.oauth.login"
+    static let service = "io.ankitgoyal.mailbox-relay.oauth.login" + RelayBuild.suffix
 
     struct Failure: Error {
         let status: OSStatus
