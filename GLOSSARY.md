@@ -22,5 +22,11 @@ A difference in read status between the two messages in a **Message pair**.
 **Pending update**:
 A **Read-status change** awaiting application to its counterpart in the **Secondary mailbox**.
 
+**Checkpoint**:
+The position in the **Primary mailbox** history from which the relay resumes checking for changes.
+
 **History gap**:
-A period of changes in the **Primary mailbox** that Gmail can no longer supply to the relay from its last recorded position.
+A period of changes in the **Primary mailbox** that Gmail can no longer supply from the relay's **Checkpoint**.
+
+**Disconnected**:
+The relay has stopped syncing and removed its local access to both mailboxes. It retains the **Checkpoint** and **Pending updates** for reconnection to the same mailbox pair.
