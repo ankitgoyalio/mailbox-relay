@@ -210,9 +210,22 @@ deployment records must include the same `launchAgentSHA256` value.
 | `mailboxes` | The successful live mailbox validation report |
 | `observations` | The confirmations below |
 
-In `observations`, confirm `launchAgentVerified`, `durableGrantsVerified`,
+In `observations`, confirm `launchAgentVerified`,
 `deliveryPathsAndActionsVerified`, `previewReviewed` and `ambiguitySkipVerified`
-by setting each to `true` only after checking it. Homebrew deployment requires cloud-only digest agents. In
+by setting each to `true` only after checking it. Record grant evidence in
+the same object.
+
+- For production, set `durableGrantsVerified` to `true` only after independently
+  verifying both grants and the project's publishing status. An omitted refresh
+  token lifetime proves nothing about durability. Production rejects explicit
+  refresh token lifetimes and any approval with `temporaryGrantsAccepted: true`.
+- For development with External Testing, set `durableGrantsVerified` to `false`
+  and `temporaryGrantsAccepted` to `true`. Each account needs new consent seven
+  days after it authorizes Gmail access, even if Google omits the lifetime.
+  Ordinary access tokens refresh automatically. Keep development evidence in
+  its own installation. All other validation and approval checks still apply.
+
+Homebrew deployment requires cloud-only digest agents. In
 `cloudDigestContexts`, include an entry for every agent keyed by its name.
 Each entry must confirm `usesSeparateGmailConnection`, `hasNoRelayHostAccess`
 and `hasNoRelayCredentials` as `true`. At least one agent must be recorded.

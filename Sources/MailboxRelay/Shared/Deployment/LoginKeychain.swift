@@ -15,6 +15,7 @@ enum RelayBuild {
     static let suffix = "-dev"
     #endif
 
+    static let allowsTemporaryGrants = environment == "development"
     static let relayName = "mbrelay"
     static let command = relayName + suffix
     static let helperName = "mbrelay-keychain"

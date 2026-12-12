@@ -56,6 +56,7 @@ extension CLIIntegrationTests {
             #expect(identity == expected + "\n")
             let setup = try RelayProcess(["setup"]).wait()
             #expect(setup.stdout.contains("Environment: " + expected))
+            #expect(setup.stdout.contains("seven days after each account consents") == (expected == "development"))
         }
     }
 }

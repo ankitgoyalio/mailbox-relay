@@ -19,6 +19,7 @@ enum SetupWizard {
             try await OAuthEnrollment.runAtLogin(paths: nil, callbackPort: 0)
             return
         }
+        print(OAuthEnrollment.grantNotice)
         print("Open the links and check the Google account and project before editing.")
         print("Press Ctrl+C to quit.")
         print()

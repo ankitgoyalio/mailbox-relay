@@ -26,6 +26,7 @@ struct LiveApproval {
     private struct Observations: Decodable {
         let launchAgentVerified: Bool
         let durableGrantsVerified: Bool
+        let temporaryGrantsAccepted: Bool?
         let deliveryPathsAndActionsVerified: Bool
         let previewReviewed: Bool
         let ambiguitySkipVerified: Bool
@@ -33,7 +34,10 @@ struct LiveApproval {
         let cloudDigestContexts: [String: CloudDigestContext]?
 
         var reviewed: Bool {
-            launchAgentVerified && durableGrantsVerified
+            let grantsReviewed = temporaryGrantsAccepted == true
+                ? RelayBuild.allowsTemporaryGrants && !durableGrantsVerified
+                : durableGrantsVerified
+            return launchAgentVerified && grantsReviewed
                 && deliveryPathsAndActionsVerified && previewReviewed && ambiguitySkipVerified
         }
     }
