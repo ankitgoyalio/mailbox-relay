@@ -67,17 +67,21 @@ struct RelayStatus {
     func printReport() {
         let health: String
         switch connection {
-        case .interrupted: health = "Paused"
-        case .removing: health = "Disconnecting"
-        case .disconnected: health = "Disconnected"
-        case .reconnecting: health = "Reconnecting"
-        case .connected:
-            health = if progress.historyGap != nil { "History gap" }
-            else if rejectedGrant != nil { "Paused" }
-            else if scheduledFailure != nil { "Failed" }
-            else if pause != nil { "Paused" }
-            else if progress.checkpoint != nil { "Ready" }
-            else { "Awaiting first poll" }
+            case .interrupted: health = "Paused"
+
+            case .removing: health = "Disconnecting"
+
+            case .disconnected: health = "Disconnected"
+
+            case .reconnecting: health = "Reconnecting"
+
+            case .connected:
+                health = if progress.historyGap != nil { "History gap" }
+                else if rejectedGrant != nil { "Paused" }
+                else if scheduledFailure != nil { "Failed" }
+                else if pause != nil { "Paused" }
+                else if progress.checkpoint != nil { "Ready" }
+                else { "Awaiting first poll" }
         }
         print("Environment: \(RelayBuild.environment)")
         print("Health: \(health)")
@@ -250,7 +254,7 @@ struct RelayState {
         if try enrollmentInterrupted() {
             report.connection = .interrupted
             report.pause = "Credential change interrupted. Run \(RelayBuild.command) reconnect for both mailboxes or disconnect."
-        } else if try isDisconnected() {
+        } else if try hasDisconnectProgress() {
             let missing = try MailboxRole.allCases.filter { try disconnectProgress($0).removed }
             report.scheduledFailure = nil
             if missing.count == MailboxRole.allCases.count {
@@ -367,17 +371,18 @@ struct RelayState {
         save: () async throws -> Void
     ) async throws {
         try await withStateLock(configuration: configuration, configPath: configPath) { existing, createState in
-            let disconnected = try existing?.isDisconnected() == true
+            let hasProgress = try existing?.hasDisconnectProgress() == true
             let interrupted = try existing?.enrollmentInterrupted() == true
-            guard roles != nil || disconnected || interrupted else { return try await save() }
+            guard roles != nil || hasProgress || interrupted else { return try await save() }
             let state = try existing ?? createState()
             let replacing = roles ?? MailboxRole.allCases
             if replacing.count == 1 {
                 let connection = try state.status().connection
                 switch connection {
-                case .removing, .interrupted:
-                    throw RelayFailure("Finish disconnect or reconnect both mailboxes after an interrupted credential change.")
-                case .connected, .reconnecting, .disconnected: break
+                    case .removing, .interrupted:
+                        throw RelayFailure("Finish disconnect or reconnect both mailboxes after an interrupted credential change.")
+
+                    case .connected, .reconnecting, .disconnected: break
                 }
             }
             // Commit a separate marker before crossing the credential-store boundary.
@@ -397,7 +402,7 @@ struct RelayState {
                     INSERT INTO relay_reconnect VALUES (NULL);
                     """)
                 try state.resolveRejectedGrants(replacing)
-                if disconnected {
+                if hasProgress {
                     for role in replacing { try state.recordDisconnect(role, removed: false, revoked: false) }
                     if try MailboxRole.allCases.allSatisfy({ try !state.disconnectProgress($0).removed }) {
                         try state.database.execute("DROP TABLE relay_disconnect")
@@ -425,7 +430,7 @@ struct RelayState {
         }
     }
 
-    private func isDisconnected() throws -> Bool {
+    private func hasDisconnectProgress() throws -> Bool {
         try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'relay_disconnect'") { _ in true }.isEmpty
     }
 
