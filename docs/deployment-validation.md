@@ -24,6 +24,12 @@ Each directory holds its own configuration, SQLite database, lock, logs and
 approval. An untagged live configuration needs a fresh installation. Never
 point one build at the other installation or copy its approval.
 
+For a [configured release](oauth-projects.md#build-a-configured-relay-on-macos),
+skip the Personal mode wizard and replace the relay build below with the
+configured build command. Build the matching helper separately and sign both
+as described below. Run `$relay enroll-login` without JSON paths. The manual
+client instructions apply only to unconfigured source builds.
+
 ## Prepare the Mac
 
 Run `swift run mbrelay setup` from the checkout. Enter the two mailbox

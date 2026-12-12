@@ -2,10 +2,11 @@
 
 import Foundation
 
+let clientArguments = DesktopOAuthClient.configured == nil ? " PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON" : ""
 let usage = """
     Environment: \(RelayBuild.environment)
     Usage: \(RelayBuild.command) setup
-           \(RelayBuild.command) enroll-login PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON [--callback-port PORT]
+           \(RelayBuild.command) enroll-login\(clientArguments) [--callback-port PORT]
            \(RelayBuild.command) --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
            \(RelayBuild.command) --config PATH validate-mailboxes PLAN
            \(RelayBuild.command) --config PATH activate --approve [--fixture-evidence REPORT]
@@ -62,6 +63,10 @@ do {
         print(RelayBuild.environment)
         exit(0)
     }
+    if arguments == ["--verify-oauth-client"] {
+        try OAuthEnrollment.verifyClient(FileHandle.standardInput.readDataToEndOfFile())
+        exit(0)
+    }
     if arguments == ["--environment"] {
         print(RelayBuild.environment)
         exit(0)
@@ -71,17 +76,24 @@ do {
         exit(0)
     }
     if arguments.first == "enroll-login" {
+        arguments.removeFirst()
+        let paths: (String, String)?
+        if DesktopOAuthClient.configured == nil {
+            guard arguments.count >= 2 else { throw RelayFailure(usage) }
+            paths = (arguments[0], arguments[1])
+            arguments.removeFirst(2)
+        } else {
+            paths = nil
+        }
         let port: UInt16
         switch arguments.count {
-            case 3: port = 0
-
-            case 5 where arguments[3] == "--callback-port":
-                guard let value = UInt16(arguments[4]), value >= 1024 else { throw RelayFailure(usage) }
+            case 0: port = 0
+            case 2 where arguments[0] == "--callback-port":
+                guard let value = UInt16(arguments[1]), value >= 1024 else { throw RelayFailure(usage) }
                 port = value
-
             default: throw RelayFailure(usage)
         }
-        try await OAuthEnrollment.runAtLogin(primaryPath: arguments[1], secondaryPath: arguments[2], callbackPort: port)
+        try await OAuthEnrollment.runAtLogin(paths: paths, callbackPort: port)
         exit(0)
     }
 
