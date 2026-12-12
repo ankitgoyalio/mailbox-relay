@@ -1,0 +1,102 @@
+import hashlib
+import io
+import json
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+DEPLOYMENT = Path(__file__).resolve().parents[2] / "Deployment"
+
+
+class Candidate(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        for name in ("mbrelay", "mbrelay-keychain", "development.json"):
+            (self.root / name).write_text("dummy-" + name)
+        self.archive_name = "mbrelay-dev-1.2.3.tar.gz"
+
+    def package(self):
+        subprocess.run(["python3", DEPLOYMENT / "candidate.py", "package", "development",
+                        "1.2.3", self.root, self.root / "candidate"], check=True)
+        return self.root / "candidate"
+
+    def test_archive_has_only_executables_and_traceable_checksum(self):
+        directory = self.package()
+        archive = directory / self.archive_name
+        with tarfile.open(archive) as package:
+            self.assertEqual(sorted(package.getnames()), ["mbrelay", "mbrelay-keychain"])
+        record = json.loads((directory / "manifest.json").read_text())
+        self.assertEqual(record, {
+            "environment": "development", "version": "1.2.3",
+            "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+            "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        })
+
+    def test_local_formula_binds_service_and_helper_to_verified_archive(self):
+        directory = self.package()
+        command = ["python3", DEPLOYMENT / "candidate.py", "formula", directory]
+        formula = subprocess.check_output(command, text=True)
+        archive = directory / self.archive_name
+        self.assertIn(f'url "{archive.resolve().as_uri()}"', formula)
+        self.assertIn(f'sha256 "{hashlib.sha256(archive.read_bytes()).hexdigest()}"', formula)
+        self.assertIn('name macos: "sh.brew.mbrelay-dev"', formula)
+        self.assertIn('run [opt_libexec/"mbrelay", "--config", directory/"relay.json", "sync"]', formula)
+        self.assertIn('assert_equal "development"', formula)
+        self.assertNotIn("__", formula)
+        archive.write_text("tampered")
+        result = subprocess.run(command, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(result.stdout)
+
+    def test_only_recipient_can_recover_packaged_client(self):
+        directory = self.package()
+        cert, key = self.root / "recipient.pem", self.root / "private.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+                        "-subj", "/CN=dummy", "-keyout", key, "-out", cert], check=True, capture_output=True)
+        delivery = self.root / "candidate.cms"
+        subprocess.run(["python3", DEPLOYMENT / "candidate.py", "encrypt", directory, cert, delivery], check=True)
+        self.assertNotIn(b"dummy-mbrelay", delivery.read_bytes())
+        clear = subprocess.check_output(["openssl", "cms", "-decrypt", "-binary", "-inform", "DER",
+                                         "-in", delivery, "-inkey", key, "-recip", cert])
+        with tarfile.open(fileobj=io.BytesIO(clear)) as bundle:
+            self.assertEqual(sorted(bundle.getnames()), ["manifest.json", self.archive_name])
+            self.assertEqual(bundle.extractfile(self.archive_name).read(), (directory / self.archive_name).read_bytes())
+
+    def test_missing_signing_input_stops_before_build_without_disclosing_client(self):
+        result = subprocess.run(["bash", DEPLOYMENT / "release-candidate.sh", "development", "1.2.3"],
+                                env={"RUNNER_TEMP": str(self.root), "DESKTOP_CLIENT": "dummy-client"},
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Missing protected release input", result.stderr)
+        self.assertNotIn("dummy", result.stdout + result.stderr)
+        self.assertFalse((self.root / "candidate.cms").exists())
+
+    def test_cli_smoke_rejects_runtime_desktop_file_prompt(self):
+        relay = self.root / "mbrelay"
+        relay.write_text("""#!/bin/bash
+case "$1" in
+    --environment) echo development ;;
+    --help) echo 'Environment: development'; echo 'Usage: mbrelay-dev setup' ;;
+    setup) echo 'Environment: development'; echo 'Primary client JSON path:' ;;
+    --config) echo 'Checkpoint: none'; echo 'Pending updates: 0' ;;
+esac
+""")
+        relay.chmod(0o700)
+        result = subprocess.run(["bash", DEPLOYMENT / "smoke-cli.sh", "development", relay])
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_signing_gate_rejects_ad_hoc_signatures_with_expected_identifiers(self):
+        for name, suffix in [("mbrelay", ""), ("mbrelay-keychain", ".keychain")]:
+            path = self.root / name
+            shutil.copy("/usr/bin/true", path)
+            subprocess.run(["codesign", "--force", "--sign", "-", "--identifier",
+                            "io.ankitgoyal.mbrelay-dev" + suffix, path], check=True, capture_output=True)
+        result = subprocess.run(["bash", DEPLOYMENT / "verify-signatures.sh", "development",
+                                 self.root, "0" * 40], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unexpected candidate signature", result.stderr)

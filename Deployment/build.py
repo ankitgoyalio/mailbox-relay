@@ -36,6 +36,7 @@ def main():
     parser.add_argument("environment", choices=["development", "production"])
     parser.add_argument("client", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--with-helper", action="store_true", help="also build the matching Keychain helper")
     args = parser.parse_args()
     name = args.client.name.lower()
     if name in {"development.json", "production.json"} and name != args.environment + ".json":
@@ -75,6 +76,15 @@ def main():
         check = subprocess.run([relay, "--verify-oauth-client"], input=raw, capture_output=True)
         if check.returncode:
             sys.exit("Configured build failed the offline OAuth client check.")
+        if args.with_helper:
+            helper = package / "mbrelay-keychain"
+            command = ["swiftc", "-O", "-I", "Sources/CLoginKeychain", "-o", helper,
+                       "Deployment/KeychainTool.swift", "Sources/MailboxRelay/Shared/Deployment/LoginKeychain.swift"]
+            if args.environment == "production":
+                command.append("-DMBRELAY_PRODUCTION")
+            if subprocess.run(command, cwd=source, capture_output=True).returncode:
+                sys.exit("Keychain helper build failed.")
+            helper.replace(args.output / helper.name)
         relay.replace(args.output / "mbrelay")
 
 

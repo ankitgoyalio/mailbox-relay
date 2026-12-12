@@ -13,9 +13,9 @@ class ConfiguredBuild(unittest.TestCase):
         self.addCleanup(workspace.cleanup)
         self.root = Path(workspace.name)
 
-    def build(self, environment, client):
+    def build(self, environment, client, *options):
         result = subprocess.run(
-            ["python3", BUILD, environment, client, self.root / environment],
+            ["python3", BUILD, environment, client, self.root / environment, *options],
             capture_output=True, text=True,
         )
         log = result.stdout + result.stderr
@@ -56,10 +56,13 @@ class ConfiguredBuild(unittest.TestCase):
         for environment in ["development", "production"]:
             path = self.root / (environment + ".json" if environment == "production" else "my client.json")
             path.write_text(json.dumps(download(environment)))
-            status, log = self.build(environment, path)
+            status, log = self.build(environment, path, "--with-helper")
             self.assertEqual(status, 0, log)
             relay = self.root / environment / "mbrelay"
+            helper = relay.with_name("mbrelay-keychain")
+            self.assertEqual(subprocess.check_output([helper, "--environment"], text=True).strip(), environment)
             path.unlink()
+            subprocess.run(["bash", BUILD.with_name("smoke-cli.sh"), environment, relay], check=True)
             self.assertEqual(subprocess.check_output([relay, "--environment"], text=True).strip(), environment)
             help_text = subprocess.check_output([relay, "--help"], text=True)
             self.assertNotIn("CLIENT_JSON", help_text)

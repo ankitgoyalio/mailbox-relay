@@ -1,5 +1,7 @@
 # Deploy and validate Mailbox Relay
 
+See [private Homebrew candidates](private-candidates.md) for the manual signed release workflow and isolated installation.
+
 Homebrew runs `sync` at desktop login and every 60 seconds through the
 signed-in account’s LaunchAgent. After a restart, sign in to resume sync.
 The account owns the relay state and keeps the two refresh tokens in separate

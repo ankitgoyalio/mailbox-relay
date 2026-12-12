@@ -1,0 +1,44 @@
+name: Private Homebrew candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Desktop client environment
+        type: choice
+        options: [development, production]
+        required: true
+      version:
+        description: Numeric X.Y.Z candidate version
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    if: github.ref_name == github.event.repository.default_branch && github.ref_type == 'branch'
+    runs-on: macos-15
+    timeout-minutes: 30
+    environment: candidate-${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, sign, verify private installation and encrypt
+        env:
+          TARGET: ${{ inputs.environment }}
+          VERSION: ${{ inputs.version }}
+          DESKTOP_CLIENT: ${{ secrets.DESKTOP_CLIENT }}
+          SIGNING_P12: ${{ secrets.SIGNING_P12 }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          SIGNING_SHA1: ${{ secrets.SIGNING_SHA1 }}
+          RECIPIENT_CERT: ${{ secrets.RECIPIENT_CERT }}
+        run: bash Deployment/release-candidate.sh "$TARGET" "$VERSION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: encrypted-candidate
+          path: ${{ runner.temp }}/candidate.cms
+          if-no-files-found: error
+          retention-days: 1
