@@ -61,9 +61,12 @@ struct FixtureConfiguration: Decodable, GmailGrantProvider {
     let primary: GmailGrant?
     let secondary: GmailGrant?
     let now: Date?
+    #if DEBUG && !MBRELAY_CONFIGURED
+    let refresh: Bool
+    #endif
 
     private enum CodingKeys: String, CodingKey {
-        case baseURL, primary, secondary, now
+        case baseURL, primary, secondary, now, refresh
     }
 
     init(from decoder: any Decoder) throws {
@@ -80,6 +83,9 @@ struct FixtureConfiguration: Decodable, GmailGrantProvider {
             throw RelayFailure("Fixture Gmail baseURL must be a loopback HTTP origin with an explicit port (127.0.0.1 or [::1]).")
         }
         self.baseURL = baseURL
+        #if DEBUG && !MBRELAY_CONFIGURED
+        refresh = try values.decodeIfPresent(Bool.self, forKey: .refresh) ?? false
+        #endif
         primary = try values.decodeIfPresent(GmailGrant.self, forKey: .primary)
         secondary = try values.decodeIfPresent(GmailGrant.self, forKey: .secondary)
         if let value = try values.decodeIfPresent(String.self, forKey: .now) {

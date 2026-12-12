@@ -5,6 +5,175 @@ import Testing
 
 extension CLIIntegrationTests {
     struct ActivationCLITests {
+        #if DEBUG && !MBRELAY_CONFIGURED
+        @Test(arguments: ["primary", "secondary"])
+        func revokedRefreshPausesUntilTheMailboxRecovers(role: String) throws {
+            let mailbox = ActivationMailbox()
+            var rejected = false
+            let server = try FakeGmail { request in
+                guard request.path == "/token" else { return mailbox.response(to: request) }
+                return refreshResponse(request) { account in
+                    guard rejected, role == account else { return nil }
+                    return GmailResponse(400, ["error": "invalid_grant", "error_description": "private-code"])
+                }
+            }
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["refresh"] = true
+            let relay = try RelayCLI(configuration)
+            try relay.success("activate", "--approve", "--fixture-evidence", mailboxEvidence(relay).path)
+            mailbox.history[HistoryPage("100")] = GmailResponse(
+                200, ["historyId": "105", "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]]
+            )
+            mailbox.searches["existing@example.test"] = nil
+            try #require(relay.success("sync").contains("Pending updates: 1"))
+            mailbox.searches["existing@example.test"] = [["s-read"]]
+            mailbox.history[HistoryPage("105")] = GmailResponse(200, ["historyId": "105"])
+            rejected = true
+            for _ in 0..<2 {
+                let failure = try relay.run("sync")
+                #expect(failure.status != 0)
+                let status = try relay.success("status")
+                #expect(status.contains("Health: Paused"))
+                #expect(status.contains("\(role.capitalized) mailbox"))
+                #expect(status.contains("reconnect \(role)"))
+                #expect(status.contains("Pending updates: 1"))
+                for secret in ["private-code", primaryToken, secondaryToken, "fixture-refresh"] {
+                    #expect(!(status + failure.stderr + failure.stdout).contains(secret))
+                }
+            }
+            #expect(!server.requests.contains { $0.path.hasSuffix("/modify") })
+            rejected = false
+            let recovered = try relay.success("sync")
+            #expect(recovered.contains("Pending updates: 0"))
+            #expect(!recovered.contains("reconnect"))
+            #expect(server.requests.contains { $0.path.hasSuffix("/s-read/modify") })
+        }
+
+        @Test(arguments: ["primary", "secondary"])
+        func temporaryRefreshFailuresBackOffWithoutRequestingConsent(role: String) throws {
+            var responses = [503, 429]
+            let server = try FakeGmail { request in
+                guard request.path == "/token" else { return profiles(request) }
+                return refreshResponse(request) { account in
+                    guard role == account, !responses.isEmpty else { return nil }
+                    return GmailResponse(responses.removeFirst(), ["error": "private-code"])
+                }
+            }
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["refresh"] = true
+            let relay = try RelayCLI(configuration)
+            let start = ContinuousClock.now
+            try relay.success("sync")
+            #expect(start.duration(to: .now) >= .seconds(3))
+            for code in [503, 429] {
+                responses = Array(repeating: code, count: 4)
+                let failed = try relay.run("sync")
+                #expect(failed.status != 0)
+                let status = try relay.success("status")
+                #expect(status.contains("HTTP \(code)"))
+                #expect(status.contains(role.capitalized))
+                #expect(!status.contains("reconnect"))
+                #expect(!(status + failed.stderr).contains("private-code"))
+                responses = []
+                try relay.success("sync")
+                try #expect(!relay.success("status").contains("Scheduled sync failure"))
+            }
+        }
+
+        @Test
+        func rejectedRefreshDuringWriteStopsTheQueue() throws {
+            let mailbox = ActivationMailbox()
+            var expired = false
+            var rejected = false
+            let server = try FakeGmail { request in
+                if request.path == "/token" {
+                    return refreshResponse(request) { account in
+                        rejected && account == "secondary" ? GmailResponse(400, ["error": "invalid_grant"]) : nil
+                    }
+                }
+                if expired && request.path.hasSuffix("/modify") {
+                    expired = false
+                    rejected = true
+                    return GmailResponse(401)
+                }
+                return mailbox.response(to: request)
+            }
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["refresh"] = true
+            let relay = try RelayCLI(configuration)
+            try relay.success("activate", "--approve", "--fixture-evidence", mailboxEvidence(relay).path)
+            mailbox.history[HistoryPage("100")] = GmailResponse(200, [
+                "historyId": "105", "history": [
+                    ["id": "104", "labelsRemoved": [label("p-existing", "UNREAD")]],
+                    ["id": "105", "labelsAdded": [label("p-unread", "UNREAD")]]
+                ]
+            ])
+            expired = true
+            try #expect(relay.run("sync").status != 0)
+            let status = try relay.success("status")
+            #expect(status.contains("reconnect secondary"))
+            #expect(status.contains("Pending updates: 2"))
+            #expect(server.requests.filter { $0.path.hasSuffix("/modify") }.count == 1)
+        }
+
+        @Test(arguments: ["primary", "secondary"])
+        func gmailQuotaIsNotARejectedGrant(role: String) throws {
+            let token = role == "primary" ? primaryToken : secondaryToken
+            var limited = true
+            let server = try FakeGmail { request in
+                if request.path == "/token" { return refreshResponse(request) { _ in nil } }
+                if request.token == token, limited {
+                    limited = false
+                    return GmailResponse(403, ["error": ["errors": [["reason": "userRateLimitExceeded"]]]])
+                }
+                return profiles(request)
+            }
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["refresh"] = true
+            let relay = try RelayCLI(configuration)
+            try relay.success("sync")
+        }
+
+        @Test
+        func exhaustedGmailQuotaIsReportedWithoutSignIn() throws {
+            let server = try FakeGmail { request in
+                if request.path == "/token" { return refreshResponse(request) { _ in nil } }
+                return GmailResponse(403, ["error": ["errors": [["reason": "userRateLimitExceeded"]]]],
+                                     headers: ["Retry-After": "120"])
+            }
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["refresh"] = true
+            let relay = try RelayCLI(configuration)
+            let failed = try relay.run("sync")
+            #expect(failed.status != 0)
+            #expect(!failed.stderr.contains("authorization"))
+            try #expect(relay.success("status").contains("userRateLimitExceeded"))
+        }
+
+        @Test
+        func interruptedGmailReadsRetryAndReportConnectivity() throws {
+            var interrupted = true
+            let server = try FakeGmail { request in
+                if request.path == "/token" { return refreshResponse(request) { _ in nil } }
+                if interrupted {
+                    return GmailResponse(200, headers: ["Content-Length": "500"])
+                }
+                return profiles(request)
+            }
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["refresh"] = true
+            let relay = try RelayCLI(configuration)
+            let start = ContinuousClock.now
+            try #expect(relay.run("sync").status != 0)
+            #expect(start.duration(to: .now) >= .seconds(3))
+            let status = try relay.success("status")
+            #expect(status.contains("Could not reach Gmail"))
+            #expect(!status.contains("reconnect"))
+            interrupted = false
+            try relay.success("sync")
+        }
+        #endif
+
         @Test
         func disconnectRevokesBothGrantsAndRetainsPendingWork() throws {
             let mailbox = ActivationMailbox()
@@ -663,3 +832,16 @@ private class ActivationMailbox: ApplyMailbox {
         return super.respond(request)
     }
 }
+
+#if DEBUG && !MBRELAY_CONFIGURED
+private func refreshResponse(_ request: GmailRequest, failure: (String) -> GmailResponse?) -> GmailResponse {
+    let body = String(decoding: request.body, as: UTF8.self).split(separator: "&")
+    guard request.method == "POST", body.contains("grant_type=refresh_token"),
+          let role = ["primary", "secondary"].first(where: { body.contains("refresh_token=fixture-refresh-\($0)") })
+    else { return GmailResponse(400) }
+    return failure(role) ?? GmailResponse(200, [
+        "access_token": role == "primary" ? primaryToken : secondaryToken,
+        "token_type": "Bearer", "scope": scopePrefix + (role == "primary" ? "gmail.metadata" : "gmail.modify")
+    ])
+}
+#endif
