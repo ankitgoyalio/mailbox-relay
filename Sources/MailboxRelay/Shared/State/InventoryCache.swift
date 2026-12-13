@@ -130,8 +130,9 @@ struct InventoryCache: Sendable {
                 let page: (messages: [GmailMessageMetadata], nextPageToken: String?)
                 do {
                     page = try await client.inventoryPage(pageToken: token)
-                } catch let error as GmailHTTPError where token != nil && [400, 404, 410].contains(error.statusCode) {
+                } catch var error as GmailHTTPError where token != nil && [400, 404, 410].contains(error.statusCode) {
                     try db.execute("DELETE FROM scan")
+                    error.willRebuildInventory = true
                     throw error
                 }
                 token = page.nextPageToken

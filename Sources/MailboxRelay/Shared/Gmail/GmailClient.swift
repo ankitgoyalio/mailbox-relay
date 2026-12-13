@@ -11,6 +11,7 @@ struct GmailHTTPError: LocalizedError {
     let statusCode: Int
     let reason: GmailErrorResponse.Reason?
     let badRequestContext: [String]
+    var willRebuildInventory = false
 
     var errorDescription: String? {
         var details = reason.map { [$0.rawValue] } ?? []
