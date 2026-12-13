@@ -92,15 +92,15 @@
       "sourceType": "github"
     },
     "write-git-message": {
-      "commit": "d0f9c41a4d301475fa9675f52bc0611ecf174fe1",
-      "computedHash": "6acd143514fdd587c7c808909e8a88ff0863802a1688035aa2a19c06bce03652",
+      "commit": "77a7f1a7da18c680e91373271c7c8a71bfeea31f",
+      "computedHash": "c620eed57d437f9678fce119b5e4e8ce49a9913d614e56a3e3cca175978cf530",
       "skillPath": "skills/write/write-git-message/SKILL.md",
       "source": "ankitgoyalio/skills",
       "sourceType": "github"
     },
     "write-pr-message": {
-      "commit": "d0f9c41a4d301475fa9675f52bc0611ecf174fe1",
-      "computedHash": "7bc970db02f39d23f8c0638722e7417c74b2110fc24e970943b9879f3fb48cb6",
+      "commit": "77a7f1a7da18c680e91373271c7c8a71bfeea31f",
+      "computedHash": "b076f3f382e8dda6eae7b1a80b77ca9b30ca946fe2e4cc7715398ae683846f92",
       "skillPath": "skills/write/write-pr-message/SKILL.md",
       "source": "ankitgoyalio/skills",
       "sourceType": "github"
