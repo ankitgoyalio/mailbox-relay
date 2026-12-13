@@ -254,7 +254,12 @@ extension CLIIntegrationTests {
                 "relay.json.sqlite3.secondary.inventory", "relay.json.sqlite3.secondary.inventory.lock"
             ]
             let files = try relay.scratch.contents()
-            #expect(files.filter { !privateState.contains($0) } == ["relay.json", "samples.json"])
+            #if MBRELAY_PRODUCTION
+            let logs = "Logs-production"
+            #else
+            let logs = "Logs-development"
+            #endif
+            #expect(files.filter { !privateState.contains($0) && $0 != logs } == ["relay.json", "samples.json"])
             for name in files where privateState.contains(name) {
                 let attributes = try FileManager.default.attributesOfItem(atPath: relay.scratch.file(name).path)
                 #expect(attributes[.posixPermissions] as? Int == 0o600)

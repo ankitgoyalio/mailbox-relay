@@ -26,9 +26,17 @@ struct OperationalLog {
     }
 
     func append(_ data: Data, failure: Bool = false) throws {
+        try append(data, name: "validation." + Self.day(now) + (failure ? ".err" : ".jsonl"))
+    }
+
+    func appendIndexing(_ record: some Encodable) throws {
+        let data = try JSONEncoder().encode(record) + Data([0x0A])
+        try append(data, name: "indexing." + Self.day(now) + ".jsonl")
+    }
+
+    private func append(_ data: Data, name: String) throws {
         let unsafe = RelayFailure("Could not write a private relay log.")
         guard mkdir(directory.path, 0o700) == 0 || errno == EEXIST, privateDirectory else { throw unsafe }
-        let name = "validation." + Self.day(now) + (failure ? ".err" : ".jsonl")
         let descriptor = open(directory.appendingPathComponent(name).path,
                               O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0o600)
         guard descriptor >= 0 else { throw unsafe }
@@ -57,7 +65,9 @@ struct OperationalLog {
 
     static func logDate(_ name: String) -> String? {
         let parts = name.components(separatedBy: ".")
-        guard parts.count == 3, parts[0] == "validation", ["jsonl", "err"].contains(parts[2]),
+        guard parts.count == 3,
+              (parts[0] == "validation" && ["jsonl", "err"].contains(parts[2])) ||
+              (parts[0] == "indexing" && parts[2] == "jsonl"),
               let date = try? Date(parts[1] + "T00:00:00Z", strategy: .iso8601),
               day(date) == parts[1] else { return nil }
         return parts[1]

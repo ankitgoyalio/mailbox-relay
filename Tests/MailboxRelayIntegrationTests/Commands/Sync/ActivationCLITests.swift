@@ -6,6 +6,81 @@ import Testing
 extension CLIIntegrationTests {
     struct ActivationCLITests {
         #if DEBUG && !MBRELAY_CONFIGURED
+        @Test
+        func indexingDiagnosticsCountOnlyInventoryRequestsAndRedactPrivateData() throws {
+            let mailbox = ActivationMailbox()
+            let throttle = TestSignal()
+            let server = try FakeGmail { request in
+                if request.path == "/token" { return refreshResponse(request) { _ in nil } }
+                if request.token == primaryToken, request.path == messagesPath, !throttle.isSet {
+                    throttle.signal()
+                    return GmailResponse(429)
+                }
+                return mailbox.response(to: request)
+            }
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["refresh"] = true
+            configuration.fixture?["now"] = "2026-03-01T12:00:00Z"
+            let relay = try RelayCLI(configuration)
+            _ = try mailboxEvidence(relay)
+            let file = relay.scratch.file(logDirectory + "/indexing.2026-03-01.jsonl")
+            let text = try String(contentsOf: file, encoding: .utf8)
+            for secret in [primaryEmail, secondaryEmail, primaryToken, secondaryToken, "fixture-refresh", "p-existing", "forwarded", "example.test"] {
+                #expect(!text.contains(secret))
+            }
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+            #expect(attributes[.posixPermissions] as? Int == 0o600)
+            let rows = try text.split(separator: "\n").map {
+                try #require(JSONSerialization.jsonObject(with: Data($0.utf8)) as? JSONObject)
+            }
+            #expect(rows.allSatisfy { $0["startedAt"] as? String == "2026-03-01T12:00:00Z" })
+            let scans = rows.filter { $0["phase"] as? String == "scan" }
+            let primary = try #require(scans.first { $0["mailbox"] as? String == "primary" })
+            let secondary = try #require(scans.first { $0["mailbox"] as? String == "secondary" })
+            #expect(primary["outcome"] as? String == "completed")
+            #expect(primary["requests"] as? Int == 8)
+            #expect(primary["retries"] as? Int == 1)
+            #expect(secondary["retries"] as? Int == 0)
+            #expect(primary["indexed"] as? Int == 5)
+            #expect(primary["reused"] as? Int == 0)
+            let seconds = try #require(primary["seconds"] as? Double)
+            #expect(seconds >= 1)
+            let rate = try #require(primary["messagesPerSecond"] as? Double)
+            #expect(abs(rate * seconds - 5) < 0.001)
+        }
+
+        @Test
+        func indexingDiagnosticsSeparateInterruptedAndResumedScansFromFinalRefresh() throws {
+            let mailbox = ActivationMailbox()
+            mailbox.primaryPages = [["p-existing"], mailbox.primary.keys.filter { $0 != "p-existing" }]
+            var interrupt = true
+            let server = try FakeGmail { request in
+                if interrupt, request.token == primaryToken, request.path == messagesPath, request.query["pageToken"] != nil {
+                    return GmailResponse(503)
+                }
+                return mailbox.response(to: request)
+            }
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["now"] = "2026-03-01T12:00:00Z"
+            let relay = try RelayCLI(configuration)
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
+            try #require(relay.run("validate-mailboxes", plan.path).status != 0)
+            interrupt = false
+            _ = try mailboxEvidence(relay)
+            let file = relay.scratch.file(logDirectory + "/indexing.2026-03-01.jsonl")
+            let rows = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").compactMap {
+                try JSONSerialization.jsonObject(with: Data($0.utf8)) as? JSONObject
+            }.filter { $0["mailbox"] as? String == "primary" }
+            #expect(rows.compactMap { $0["phase"] as? String } == ["scan", "scan", "refresh", "finalRefresh"])
+            #expect(rows.compactMap { $0["outcome"] as? String } == ["interrupted", "completed", "completed", "completed"])
+            #expect(rows.first?["indexed"] as? Int == 1)
+            let resumed = try #require(rows.first { $0["resumed"] as? Bool == true })
+            #expect(resumed["reused"] as? Int == 1)
+            #expect(resumed["indexed"] as? Int == 5)
+            #expect(rows.last?["requests"] as? Int == 1)
+        }
+
         private func developmentDeployment() -> JSONObject {
             [
                 "environment": "development", "bootSession": UUID().uuidString,
@@ -1306,14 +1381,24 @@ extension CLIIntegrationTests {
             try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: evidence.path)
             let logs = relay.scratch.file(logDirectory)
             try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: relay.state.path)
-            for name in ["validation.2026-01-30.jsonl", "validation.2026-01-30.err", "validation.2026-01-31.jsonl", "other.err"] {
+            let inventories = ["primary", "secondary"].map { relay.scratch.file("relay.json.sqlite3." + $0 + ".inventory") }
+            let before = try inventories.map { try Data(contentsOf: $0) }
+            for name in [
+                "validation.2026-01-30.jsonl", "validation.2026-01-30.err", "validation.2026-01-31.jsonl", "other.err",
+                "indexing.2026-01-30.jsonl", "indexing.2026-01-31.jsonl", "indexing.2026-01-30.err"
+            ] {
                 try Data("example".utf8).write(to: logs.appendingPathComponent(name))
             }
             let status = try relay.success("status")
             #expect(status.contains("Checkpoint: 105"))
             #expect(status.contains("Pending updates: 1"))
             let remaining = try files.contentsOfDirectory(atPath: logs.path).sorted()
-            #expect(remaining == ["other.err", "validation.2026-01-31.jsonl", "validation.2026-03-01.jsonl"])
+            #expect(remaining == [
+                "indexing.2026-01-30.err", "indexing.2026-01-31.jsonl", "indexing.2026-03-01.jsonl",
+                "other.err", "validation.2026-01-31.jsonl", "validation.2026-03-01.jsonl"
+            ])
+            let after = try inventories.map { try Data(contentsOf: $0) }
+            #expect(before == after)
             try #expect(relay.success(activate) == status)
         }
 
