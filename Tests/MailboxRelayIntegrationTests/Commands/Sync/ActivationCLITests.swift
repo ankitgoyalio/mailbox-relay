@@ -625,27 +625,89 @@ extension CLIIntegrationTests {
             #expect(server.requests.allSatisfy { $0.method == "GET" })
         }
 
-        @Test
-        func expiredPageCannotProduceEvidenceAndNextAttemptRebuilds() throws {
+        @Test(arguments: [primaryToken, secondaryToken])
+        func validationRebuildsOnlyTheCorruptInventory(token: String) throws {
             let mailbox = ActivationMailbox()
-            mailbox.primaryPages = [["p-existing"], mailbox.primary.keys.filter { $0 != "p-existing" }]
-            var reject = true
+            let server = try FakeGmail(mailbox.response(to:))
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            _ = try mailboxEvidence(relay)
+            let role = token == primaryToken ? "primary" : "secondary"
+            let file = relay.state.appendingPathExtension(role + ".inventory")
+            try Data("damaged inventory".utf8).write(to: file)
+            server.clearRequests()
+
+            _ = try mailboxEvidence(relay)
+            #expect(server.requests.filter { $0.path == messagesPath }.map(\.token) == [token])
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
+        @Test
+        func activationRefreshesBothInventoriesAfterValidation() throws {
+            let mailbox = ActivationMailbox()
+            var changed = false
             let server = try FakeGmail { request in
-                if reject, request.token == primaryToken, request.path == messagesPath, request.query["pageToken"] != nil {
+                if changed, request.token == secondaryToken {
+                    if request.path == profilePath {
+                        return GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "55"])
+                    }
+                    if request.path == historyPath, request.query["startHistoryId"] == ["50"] {
+                        return GmailResponse(200, ["historyId": "55", "history": [
+                            ["id": "55", "messagesAdded": [["message": ["id": "duplicate"]]]]
+                        ]])
+                    }
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let evidence = try mailboxEvidence(relay)
+            mailbox.secondary["duplicate"] = message("duplicate", "<existing@example.test>", "SPAM")
+            mailbox.currentHistoryID = "101"
+            mailbox.history[HistoryPage("100")] = GmailResponse(200, ["historyId": "101", "history": [
+                ["id": "101", "labelsAdded": [label("p-existing", "STARRED")]]
+            ]])
+            changed = true
+            server.clearRequests()
+
+            try relay.success("activate", "--approve", "--fixture-evidence", evidence.path)
+            for id in ["p-existing", "duplicate"] {
+                #expect(server.requests.filter { $0.path == messagesPath + "/" + id }.count == 1)
+            }
+            #expect(server.requests.allSatisfy { $0.method == "GET" && $0.path != messagesPath })
+            server.clearRequests()
+            let result = try relay.run("validate-mailboxes", relay.scratch.file("plan.json").path)
+            try #expect(ValidationReport.decode(result.stdout).preview.primaryReadSecondaryUnread == 0)
+            #expect(!server.requests.contains { $0.path == messagesPath + "/duplicate" })
+        }
+
+        @Test(arguments: [primaryToken, secondaryToken])
+        func expiredPageCannotProduceEvidenceAndNextAttemptRebuildsOnlyThatMailbox(token: String) throws {
+            let mailbox = ActivationMailbox()
+            var reject = false
+            let server = try FakeGmail { request in
+                if reject, request.token == token, request.path == messagesPath, request.query["pageToken"] != nil {
                     return GmailResponse(400)
                 }
                 return mailbox.response(to: request)
             }
             let relay = try RelayCLI(RelayConfiguration(server.baseURL))
-            let plan = relay.scratch.file("plan.json")
-            try writePlan(to: plan)
-            let failure = try relay.run("validate-mailboxes", plan.path)
+            _ = try mailboxEvidence(relay)
+            let role = token == primaryToken ? "primary" : "secondary"
+            try FileManager.default.removeItem(at: relay.state.appendingPathExtension(role + ".inventory"))
+            let first = token == primaryToken ? "p-existing" : "s-read"
+            if token == primaryToken {
+                mailbox.primaryPages = [[first], mailbox.primary.keys.filter { $0 != first }]
+            } else {
+                mailbox.secondaryPages = [[first], mailbox.secondary.keys.filter { $0 != first }]
+            }
+            reject = true
+            server.clearRequests()
+            let failure = try relay.run("validate-mailboxes", relay.scratch.file("plan.json").path)
             #expect(failure.status != 0)
             #expect(failure.stdout.isEmpty)
             reject = false
-            server.clearRequests()
             _ = try mailboxEvidence(relay)
-            #expect(server.requests.contains { $0.path == messagesPath + "/p-existing" })
+            #expect(server.requests.filter { $0.path == messagesPath }.map(\.token) == [token, token, token, token])
+            #expect(server.requests.filter { $0.path == messagesPath + "/" + first }.count == 2)
         }
 
         @Test
@@ -1710,6 +1772,11 @@ extension CLIIntegrationTests {
             mailbox.searches["existing@example.test"] = [["s-read"]]
             mailbox.history[HistoryPage("105")] = GmailResponse(200, ["historyId": "120"])
             mailbox.currentHistoryID = "120"
+            try Data("damaged inventory".utf8).write(to: config.state.appendingPathExtension("primary.inventory"))
+            server.clearRequests()
+            _ = try mailboxEvidence(config)
+            #expect(server.requests.filter { $0.path == messagesPath }.map(\.token) == [primaryToken])
+            try #expect(config.success("status") == status)
             try #expect(config.success("sync").contains("Health: History gap"))
             try #expect(config.run(activation).status != 0)
             try #expect(config.success("recovery-report").contains("Pending updates to retire: 1"))

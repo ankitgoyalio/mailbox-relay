@@ -89,6 +89,13 @@ struct InventoryCache: Sendable {
         guard fstat(descriptor, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
             throw RelayFailure("Mailbox inventory requires private storage.")
         }
+        // Only discard confirmed corruption under this mailbox's lock. A busy
+        // database or an I/O error must leave completed pages intact.
+        if info.st_size > 0, try !SQLiteDatabase(path: file).passesQuickCheck() {
+            guard ftruncate(descriptor, 0) == 0 else {
+                throw RelayFailure("Could not reset the damaged mailbox inventory.")
+            }
+        }
         let db = try SQLiteDatabase(path: file)
         try db.execute("""
             CREATE TABLE IF NOT EXISTS scan (binding TEXT NOT NULL, history TEXT NOT NULL, token TEXT);
