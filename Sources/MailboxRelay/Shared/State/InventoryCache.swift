@@ -4,6 +4,7 @@ import Darwin
 import Foundation
 
 struct InventoryCache: Sendable {
+    let log: OperationalLog
     private let path: String
     private let binding: String
     private let state: StateBinding
@@ -11,6 +12,7 @@ struct InventoryCache: Sendable {
     private let credentials: String?
 
     init(configuration: RelayConfiguration, configPath: String, credentials: String?) throws {
+        log = OperationalLog(configuration: configuration, configPath: configPath)
         path = try RelayState.stateURL(configuration: configuration, configPath: configPath).path
         state = StateBinding(configuration: configuration)
         var deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
@@ -95,6 +97,12 @@ struct InventoryCache: Sendable {
             CREATE TABLE IF NOT EXISTS tokens (token TEXT PRIMARY KEY);
             """)
         let key = binding + client.role.rawValue
+        // A final validation refresh already measures the entire nested load.
+        let phaseLog = client.indexingAttempts == nil ? log : nil
+        var metrics = IndexingMetrics()
+        var client = client
+        if phaseLog != nil { client.indexingAttempts = metrics.attempts }
+        defer { metrics.write(to: phaseLog, role: client.role) }
         var current = try await currentProfile(client).historyId
         var history = current
         let saved = try db.query("SELECT history, token FROM scan WHERE binding = ?", [key]) { ($0.text(0), $0.text(1)) }.first
@@ -105,8 +113,12 @@ struct InventoryCache: Sendable {
             try db.execute("DELETE FROM scan; DELETE FROM messages; DELETE FROM tokens")
         }
         let reused = try count(db)
+        metrics.resumed = token != nil
+        metrics.reused = reused
+        metrics.indexed = reused
         await progress?(reused, reused)
-        if token != nil || saved == nil {
+        let needsScan = token != nil || saved == nil
+        if needsScan {
             repeat {
                 let page: (messages: [GmailMessageMetadata], nextPageToken: String?)
                 do {
@@ -128,15 +140,24 @@ struct InventoryCache: Sendable {
                     try db.execute("DELETE FROM scan")
                     try db.run("INSERT INTO scan VALUES (?, ?, ?)", [key, history, token])
                 }
-                await progress?(try count(db), reused)
+                metrics.indexed = try count(db)
+                await progress?(metrics.indexed, reused)
             } while token != nil
+        }
+        metrics.completed = true
+        metrics.write(to: phaseLog, role: client.role)
+        metrics = IndexingMetrics(phase: "refresh")
+        if phaseLog != nil { client.indexingAttempts = metrics.attempts }
+        if needsScan {
             current = try await currentProfile(client).historyId
         }
         try await refresh(client, db: db, anchor: history, observed: current)
         let sql = "SELECT metadata FROM messages" + (identity == nil ? "" : " WHERE identity = ?")
-        return try db.query(sql, identity.map { [$0.value] } ?? []) { row in
+        let messages = try db.query(sql, identity.map { [$0.value] } ?? []) { row in
             try JSONDecoder().decode(GmailMessageMetadata.self, from: Data((row.text(0) ?? "").utf8))
         }
+        metrics.completed = true
+        return messages
     }
 
     private func currentProfile(_ client: GmailClient) async throws -> GmailProfile {

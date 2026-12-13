@@ -1,6 +1,7 @@
 // GmailClient.swift
 
 import Foundation
+import os
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
@@ -125,6 +126,7 @@ private actor GmailAccessToken {
 struct GmailClient: Sendable {
     let role: MailboxRole
     var inventoryCache: InventoryCache?
+    var indexingAttempts: OSAllocatedUnfairLock<IndexingMetrics.Attempts>?
     private let baseURL: URL
     private let accessToken: GmailAccessToken
     private let session: URLSession
@@ -233,6 +235,10 @@ struct GmailClient: Sendable {
             let data: Data
             let http: HTTPURLResponse
             do {
+                indexingAttempts?.withLock { [retries, refreshed] in
+                    $0.requests += 1
+                    if retries > 0 || refreshed { $0.retries += 1 }
+                }
                 (data, http) = try await response(for: request)
             } catch let failure as GoogleRequestFailure {
                 guard let pacer, retries < 2 else { throw failure }
