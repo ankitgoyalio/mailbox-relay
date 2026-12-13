@@ -104,6 +104,7 @@ struct RelayStatus {
         print("Last successful run: \(lastRun)")
         if let historyGap = progress.historyGap {
             print("History gap detected: \(historyGap)")
+            print(GapRecovery.guidance)
         }
         print("\nCurrent queue")
         print("Pending updates: \(pending.count)")
@@ -211,6 +212,12 @@ struct RelayState {
                 try state.database.execute("""
                     ALTER TABLE relay_state ADD COLUMN initial_checkpoint TEXT;
                     PRAGMA user_version = 3;
+                    """)
+            }
+            if try state.schemaVersion() == "3" {
+                try state.database.execute("""
+                    ALTER TABLE relay_state ADD COLUMN reviewed_gap TEXT;
+                    PRAGMA user_version = 4;
                     """)
             }
         }
@@ -600,6 +607,22 @@ struct RelayState {
         }
     }
 
+    func recordRecoveryPreview(_ progress: RelayProgress) throws {
+        try database.run("""
+            UPDATE relay_state SET reviewed_gap = history_gap
+            WHERE history_gap = ? AND checkpoint = ?
+            """, [progress.historyGap, progress.checkpoint])
+    }
+
+    func requireInitialRecoveryPreview() throws {
+        guard try activation() == nil else { return }
+        if try !database.query("""
+            SELECT 1 FROM relay_state WHERE initial_checkpoint IS NOT NULL AND reviewed_gap IS NOT history_gap
+            """, decode: { _ in true }).isEmpty {
+            throw RelayFailure("Run recovery-report to review this History gap before approving a fresh checkpoint.")
+        }
+    }
+
     func recover(from fresh: FreshCheckpoint, gap: String, expiredCheckpoint: String) throws -> Int {
         try database.transaction {
             let retirementTime = Self.timestamp()
@@ -644,7 +667,7 @@ struct RelayState {
     private func installFreshCheckpoint(_ fresh: FreshCheckpoint, at timestamp: String?) throws {
         try primaryIndex.replace(with: fresh.inventory)
         try recordIntake(checkpoint: fresh.historyID, successfulAt: timestamp)
-        try database.execute("UPDATE relay_state SET history_gap = NULL WHERE singleton = 1")
+        try database.execute("UPDATE relay_state SET history_gap = NULL, reviewed_gap = NULL WHERE singleton = 1")
     }
 
     func commit(
@@ -772,7 +795,7 @@ struct RelayState {
     }
 
     private func checkBinding(_ binding: StateBinding) throws {
-        guard try ["1", "2", "3"].contains(schemaVersion()) else {
+        guard try ["1", "2", "3", "4"].contains(schemaVersion()) else {
             throw RelayFailure("Unsupported relay SQLite schema version.")
         }
         let matching = try database.query("""

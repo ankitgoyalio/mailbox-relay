@@ -10,6 +10,12 @@ mbrelay --config relay.json status
 mbrelay --config relay.json recovery-report
 ```
 
+During initial indexing or while waiting for activation, Primary read-status
+changes since the expired checkpoint may be lost. Rebuilding either inventory
+cannot restore them. Run the read-only report for this gap before approving
+recovery. To decline, stop after the report. Writes remain paused across
+restarts. After recovery, complete validation and approve activation separately.
+
 For a loopback fixture, run this command to approve starting at a fresh checkpoint.
 
 ```sh

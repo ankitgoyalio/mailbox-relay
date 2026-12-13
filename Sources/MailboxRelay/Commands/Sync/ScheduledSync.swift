@@ -21,7 +21,7 @@ enum ScheduledSync {
         try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
             let status = try state.status()
             guard status.progress.historyGap == nil else {
-                throw RelayFailure("History gap. Review recovery-report and approve recovery before activating sync.")
+                throw RelayFailure(GapRecovery.guidance)
             }
             let liveApproval = try deployment.map(LiveApproval.load(deployment:))
             if status.awaitingApproval {
@@ -50,7 +50,7 @@ enum ScheduledSync {
                               end >= observed else { throw RelayFailure("Incomplete Primary history during activation.") }
                     } catch is GmailHistoryExpired {
                         try state.latchHistoryGap(expiredCheckpoint: checkpoint)
-                        throw RelayFailure("History gap. Review recovery-report and approve recovery before activating sync.")
+                        throw RelayFailure(GapRecovery.guidance)
                     }
                     _ = try await mailboxes.secondary.mailboxInventory()
                     let fresh = try await FreshCheckpoint(historyID: checkpoint, inventory: mailboxes.primary.mailboxInventory())
@@ -94,7 +94,7 @@ enum ScheduledSync {
         // Keep the worker lock across the scan, but release the state lock so disconnect can cancel it.
         var worker: Int32 = -1
         defer { if worker >= 0 { close(worker) } }
-        var indexing: (VerifiedMailboxes, String)?
+        var indexing: (VerifiedMailboxes, String, String)?
         try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, createState in
             let status = try state?.status() ?? RelayStatus(progress: .empty, pending: [])
             if status.blocksSync { return }
@@ -116,7 +116,7 @@ enum ScheduledSync {
                         verified = try await LiveDeployment.verify(configuration: configuration, configPath: configPath, log: log, reconnectEvidence: evidence)
                     }
                     if let evidence { try state?.recordReconnectEvidence(evidence) }
-                    if let id = status.indexingID { indexing = (verified, id) }
+                    if let id = status.indexingID, let state { indexing = try (verified, id, state.initialCheckpoint()) }
                     try state?.finishScheduledRun()
                 } catch {
                     try recordFailure(error, in: state ?? createState())
@@ -169,12 +169,16 @@ enum ScheduledSync {
             try printStatus(state.status(), fixture: configuration.fixture != nil, log: log)
         }
 
-        guard let (mailboxes, indexingID) = indexing else { return }
+        guard let (mailboxes, indexingID, checkpoint) = indexing else { return }
         do {
-            try await index(mailboxes, configuration: configuration, configPath: configPath, id: indexingID)
+            try await index(mailboxes, configuration: configuration, configPath: configPath, id: indexingID, checkpoint: checkpoint)
         } catch {
             try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, _ in
                 guard let state, try state.status().indexingID == indexingID else { return }
+                if error is GmailHistoryExpired, try state.initialCheckpoint() == checkpoint {
+                    try state.latchHistoryGap(expiredCheckpoint: checkpoint)
+                    throw RelayFailure(GapRecovery.guidance)
+                }
                 try recordFailure(error, in: state)
                 throw error
             }
@@ -186,7 +190,7 @@ enum ScheduledSync {
     }
 
     private static func index(
-        _ mailboxes: VerifiedMailboxes, configuration: RelayConfiguration, configPath: String, id: String
+        _ mailboxes: VerifiedMailboxes, configuration: RelayConfiguration, configPath: String, id: String, checkpoint: String
     ) async throws {
         @Sendable
         func stillScheduled() throws -> Bool {
@@ -195,8 +199,18 @@ enum ScheduledSync {
         guard try stillScheduled() else { return }
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
-                _ = try await mapGmailReads([mailboxes.primary, mailboxes.secondary]) { client in
-                    _ = try await client.mailboxInventory()
+                do {
+                    _ = try await mapGmailReads([mailboxes.primary, mailboxes.secondary]) { client in
+                        _ = try await client.mailboxInventory()
+                    }
+                } catch let expired as ExpiredHistorySource where expired.role == .primary {
+                    if expired.checkpoint == checkpoint { throw GmailHistoryExpired() }
+                    _ = try await mailboxes.primary.primaryHistory(after: checkpoint)
+                    throw expired
+                }
+                // The login scan can start long after setup captured its checkpoint.
+                if checkpoint != mailboxes.primaryProfile.historyId {
+                    _ = try await mailboxes.primary.primaryHistory(after: checkpoint)
                 }
             }
             group.addTask {
