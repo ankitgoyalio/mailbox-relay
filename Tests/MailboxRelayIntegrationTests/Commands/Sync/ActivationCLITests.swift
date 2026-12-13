@@ -29,8 +29,38 @@ extension CLIIntegrationTests {
         }
 
         @Test
-        func carryInventoryReplaysHistoryWithoutChangingSyncStateOrRescanning() throws {
+        func diagnoseTransitionsAfterUpgradeRequiresPreviousBindingAndLiveSample() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            var configuration = RelayConfiguration(server.baseURL)
+            var deployment = developmentDeployment()
+            configuration.fixture?["inventoryDeployment"] = deployment
+            let relay = try RelayCLI(configuration)
+            _ = try mailboxEvidence(relay)
+            let previous = try previousAuthentication(relay, deployment)
+            let plan = relay.scratch.file("plan.json").path
+            deployment["executableSHA256"] = String(repeating: "b", count: 64)
+            configuration.fixture?["inventoryDeployment"] = deployment
+            try configuration.write(to: relay.config)
+            server.clearRequests()
+            let output = try relay.success("diagnose-transitions", plan, "--previous-auth", previous)
+            #expect(output.contains("diagnostic only"))
+            #expect(try relay.run("diagnose-transitions", plan).status != 0)
+            mailbox.primary["p-forwarded"] = message("p-forwarded", "<different@example.test>")
+            #expect(try relay.run("diagnose-transitions", plan, "--previous-auth", previous).status != 0)
+            mailbox.primary["p-forwarded"] = message("p-forwarded", "<forwarded@example.test>")
+            deployment["hostFingerprint"] = "other"
+            configuration.fixture?["inventoryDeployment"] = deployment
+            try configuration.write(to: relay.config)
+            #expect(try relay.run("diagnose-transitions", plan, "--previous-auth", previous).status != 0)
+            #expect(server.requests.allSatisfy { $0.method == "GET" && $0.path != messagesPath })
+        }
+
+        @Test(arguments: [true, false])
+        func carryInventoryReplaysHistoryWithoutChangingSyncStateOrRescanning(excludesSpamTrash: Bool) throws {
             let mailbox = CountedMailbox()
+            mailbox.excludesSpamTrash = excludesSpamTrash
+            mailbox.secondary["s-other"]?.labels = ["SPAM", "TRASH"]
             let server = try FakeGmail(mailbox.response(to:))
             var configuration = RelayConfiguration(server.baseURL)
             var deployment = developmentDeployment()
@@ -46,7 +76,7 @@ extension CLIIntegrationTests {
             mailbox.history[HistoryPage("100")] = GmailResponse(200, [
                 "historyId": "110", "history": [["id": "110", "messages": [["id": "p-existing"]]]]
             ])
-            mailbox.primary["p-existing"]?.labels = ["UNREAD"]
+            mailbox.primary["p-existing"]?.labels = ["TRASH"]
             server.clearRequests()
             try relay.success("carry-inventory", previous)
             #expect(server.requests.contains { $0.path == messagesPath + "/p-existing" })
@@ -54,13 +84,15 @@ extension CLIIntegrationTests {
             let plan = relay.scratch.file("plan.json")
             let result = try ValidationReport.decode(relay.success("validate-mailboxes", plan.path))
             #expect(result.preview.primaryReadSecondaryUnread == 0)
-            #expect(!server.requests.contains { $0.path == messagesPath })
+            #expect(!server.requests.contains { $0.path == messagesPath && $0.query["labelIds"] == nil })
             #expect(server.requests.allSatisfy { $0.method == "GET" })
         }
 
-        @Test(arguments: ["partial", "grants", "host", "permissions", "expired", "total", "missingTotal"])
+        @Test(arguments: ["partial", "grants", "host", "permissions", "expired", "total", "missingTotal", "hidden", "wrongLabel"])
         func carryInventoryRejectsUnsafeUpgradeAndPreservesOriginalCaches(fault: String) throws {
             let mailbox = CountedMailbox()
+            mailbox.excludesSpamTrash = fault == "hidden" || fault == "wrongLabel"
+            if fault == "wrongLabel" { mailbox.secondary["s-other"]?.labels = ["TRASH"] }
             var migrating = false
             var interrupted = fault == "partial"
             mailbox.secondaryPages = [["s-forwarded"], mailbox.secondary.keys.filter { $0 != "s-forwarded" }]
@@ -102,11 +134,15 @@ extension CLIIntegrationTests {
             try configuration.write(to: relay.config)
             server.clearRequests()
             migrating = true
+            if fault == "hidden" { mailbox.secondary["hidden"] = message("hidden", "<forwarded@example.test>", "SPAM") }
+            if fault == "wrongLabel" { mailbox.secondary["s-other"]?.labels = ["SPAM"] }
             let result = try relay.run("carry-inventory", previous)
             #expect(result.status != 0)
             #expect(result.stdout.isEmpty)
-            #expect(!server.requests.contains { $0.path == messagesPath })
+            #expect(!server.requests.contains { $0.path == messagesPath && $0.query["labelIds"] == nil })
             migrating = false
+            mailbox.secondary["hidden"] = nil
+            if fault == "wrongLabel" { mailbox.secondary["s-other"]?.labels = ["TRASH"] }
             try original.write(to: relay.config)
             server.clearRequests()
             _ = try mailboxEvidence(relay)
@@ -163,9 +199,10 @@ extension CLIIntegrationTests {
             #expect(server.requests.allSatisfy { $0.method == "GET" })
         }
 
-        @Test
-        func missingChangeDiscoversUnreportedTrashDuplicateAcrossRestarts() throws {
+        @Test(arguments: [true, false])
+        func missingChangeDiscoversUnreportedTrashDuplicateAcrossRestarts(excludesSpamTrash: Bool) throws {
             let mailbox = CountedMailbox()
+            mailbox.excludesSpamTrash = excludesSpamTrash
             let server = try FakeGmail(mailbox.response(to:))
             let relay = try RelayCLI(RelayConfiguration(server.baseURL))
             _ = try mailboxEvidence(relay)
@@ -301,7 +338,7 @@ extension CLIIntegrationTests {
 
         @Test
         func missingChangeCannotHideSecondaryDuplicateFromPendingUpdate() throws {
-            let mailbox = ActivationMailbox()
+            let mailbox = CountedMailbox()
             let unusual = "<part+tag@example.test>"
             mailbox.primary["p-existing"] = message("p-existing", unusual)
             mailbox.secondary["s-read"] = message("s-read", unusual, "UNREAD")
@@ -1587,12 +1624,21 @@ extension CLIIntegrationTests {
 }
 
 private class CountedMailbox: ActivationMailbox {
+    var excludesSpamTrash = false
+
     override func respond(_ request: GmailRequest) -> GmailResponse {
+        let messages = request.token == primaryToken ? primary : secondary
+        let total = messages.values.filter { !excludesSpamTrash || Set($0.labels).isDisjoint(with: ["SPAM", "TRASH"]) }.count
+        if request.path == messagesPath, request.query["includeSpamTrash"] == ["true"],
+           let label = request.query["labelIds"]?.first, ["SPAM", "TRASH"].contains(label) {
+            let ids = messages.values.filter { $0.labels.contains(label) }.map { ["id": $0.id] }
+            return GmailResponse(200, ["messages": ids, "resultSizeEstimate": ids.count])
+        }
         if request.token == primaryToken, request.path == profilePath {
-            return GmailResponse(200, ["emailAddress": primaryEmail, "historyId": currentHistoryID, "messagesTotal": primary.count])
+            return GmailResponse(200, ["emailAddress": primaryEmail, "historyId": currentHistoryID, "messagesTotal": total])
         }
         if request.token == secondaryToken, request.path == profilePath {
-            return GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "50", "messagesTotal": secondary.count])
+            return GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "50", "messagesTotal": total])
         }
         return super.respond(request)
     }

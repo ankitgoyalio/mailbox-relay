@@ -163,12 +163,12 @@ extension GmailClient {
         return (messages, page.nextPageToken)
     }
 
-    func currentInventoryIDs() async throws -> Set<String> {
+    func currentInventoryIDs(label: String? = nil) async throws -> Set<String> {
         var ids = Set<String>()
         var tokens = Set<String>()
         var token: String?
         repeat {
-            let page = try await inventoryIDs(pageToken: token, limit: 500)
+            let page = try await inventoryIDs(pageToken: token, limit: 500, label: label)
             for id in page.ids {
                 guard !id.isEmpty, ids.insert(id).inserted else {
                     throw RelayFailure("Invalid or repeated Gmail inventory ID for the \(role.name).")
@@ -182,12 +182,13 @@ extension GmailClient {
         return ids
     }
 
-    private func inventoryIDs(pageToken: String?, limit: Int) async throws -> (ids: [String], nextPageToken: String?) {
+    private func inventoryIDs(pageToken: String?, limit: Int, label: String? = nil) async throws -> (ids: [String], nextPageToken: String?) {
         var query = [
             URLQueryItem(name: "includeSpamTrash", value: "true"),
             URLQueryItem(name: "maxResults", value: String(limit)),
             URLQueryItem(name: "fields", value: "messages(id),nextPageToken,resultSizeEstimate")
         ]
+        if let label { query.append(URLQueryItem(name: "labelIds", value: label)) }
         if let pageToken { query.append(URLQueryItem(name: "pageToken", value: pageToken)) }
         let page: GmailMessagePage = try await get("messages", query: query)
         let emptyMailbox = pageToken == nil && page.nextPageToken == nil

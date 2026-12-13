@@ -8,6 +8,7 @@ struct InventoryCache: Sendable {
     private let binding: String
     private let state: StateBinding
     private let deployment: DeploymentStamp?
+    private let credentials: String?
 
     init(configuration: RelayConfiguration, configPath: String, credentials: String?) throws {
         path = try RelayState.stateURL(configuration: configuration, configPath: configPath).path
@@ -16,6 +17,7 @@ struct InventoryCache: Sendable {
         #if DEBUG && !MBRELAY_CONFIGURED
         if let fixture = configuration.fixture { deployment = fixture.inventoryDeployment }
         #endif
+        self.credentials = credentials
         self.deployment = deployment
         binding = try Self.key(state, credentials, deployment?.identity)
     }
@@ -29,7 +31,10 @@ struct InventoryCache: Sendable {
     }
 
     // A cached ID is a hint for a live metadata check, never proof of current uniqueness.
-    func primarySampleID(for identity: MessageIdentity) throws -> String {
+    func primarySampleID(for identity: MessageIdentity, previousAuth: String?) throws -> String {
+        let sampleBinding = try previousAuth.map {
+            try previousBinding(Self.previousAuthentication($0, fixture: state.fixtureApprovalFingerprint != nil))
+        } ?? binding
         let file = path + "." + MailboxRole.primary.rawValue + ".inventory"
         let lock = try RelayState.openPrivateFile(file + ".lock", readOnly: true)
         defer { close(lock) }
@@ -44,7 +49,7 @@ struct InventoryCache: Sendable {
         let ids = try db.query("""
             SELECT id FROM messages WHERE identity = ?
             AND EXISTS (SELECT 1 FROM scan WHERE binding = ? AND token IS NULL) LIMIT 2
-            """, [identity.value, binding + MailboxRole.primary.rawValue]) { $0.text(0) }
+            """, [identity.value, sampleBinding + MailboxRole.primary.rawValue]) { $0.text(0) }
         guard ids.count == 1, let id = ids[0], !id.isEmpty else {
             throw RelayFailure("Expected one forwarded sample in the bound Primary inventory.")
         }
@@ -185,7 +190,7 @@ struct InventoryCache: Sendable {
                     continue
                 }
                 guard expected.isSubset(of: listed), listed.isDisjoint(with: changes.deleted),
-                      !listed.isEmpty, profile.messagesTotal == listed.count else {
+                      let total = profile.messagesTotal, total > 0, total <= listed.count else {
                     throw RelayFailure("Incomplete Gmail inventory listing for the \(client.role.name).")
                 }
                 let additions = try await mapGmailReads(Array(listed.subtracting(expected))) { id in
@@ -194,13 +199,8 @@ struct InventoryCache: Sendable {
                     }
                     return message
                 }
-                if !additions.isEmpty {
-                    let after = try await currentProfile(client)
-                    guard after.historyId == current, after.messagesTotal == listed.count else {
-                        throw RelayFailure("Gmail changed during inventory reconciliation. Retry later.")
-                    }
-                }
                 updated.append(contentsOf: additions)
+                try await verifyTotals(client, profile: profile, db: db, schema: schema, removing: removed, replacing: updated)
             } else {
                 current = try await currentProfile(client).historyId
             }
@@ -214,6 +214,35 @@ struct InventoryCache: Sendable {
         }
     }
 
+    private func verifyTotals(
+        _ client: GmailClient, profile: GmailProfile, db: SQLiteDatabase, schema: String,
+        removing removed: Set<String> = [], replacing updated: [GmailMessageMetadata] = []
+    ) async throws {
+        let failure = RelayFailure("Could not confirm a complete \(client.role.name) inventory. Retry later.")
+        guard let total = profile.messagesTotal, total > 0 else { throw failure }
+        let replaced = removed.union(updated.map(\.id))
+        let decoder = JSONDecoder()
+        let cached = try db.query("SELECT id, metadata FROM \(schema).messages") { row -> GmailMessageMetadata? in
+            guard let id = row.text(0), !id.isEmpty, let json = row.text(1) else { throw failure }
+            if replaced.contains(id) { return nil }
+            let message = try decoder.decode(GmailMessageMetadata.self, from: Data(json.utf8))
+            guard id == message.id else { throw failure }
+            return message
+        }
+        let messages = cached.compactMap { $0 } + updated
+        // A profile may omit Spam and Trash. Even an exact count can mask
+        // an omitted duplicate, so corroborate both label sets independently.
+        var excluded = Set<String>()
+        for label in ["SPAM", "TRASH"] {
+            let expected = Set(messages.filter { $0.labelIds?.contains(label) == true }.map(\.id))
+            guard try await client.currentInventoryIDs(label: label) == expected else { throw failure }
+            excluded.formUnion(expected)
+        }
+        guard total == messages.count || total == messages.count - excluded.count else { throw failure }
+        let after = try await currentProfile(client)
+        guard after.historyId == profile.historyId, after.messagesTotal == total else { throw failure }
+    }
+
     private func count(_ db: SQLiteDatabase) throws -> Int {
         try db.query("SELECT count(*) FROM messages") { Int($0.text(0) ?? "") ?? 0 }.first ?? 0
     }
@@ -221,26 +250,37 @@ struct InventoryCache: Sendable {
 
 extension InventoryCache {
     static func carry(configuration: RelayConfiguration, configPath: String, evidencePath: String) async throws {
+        let auth = try previousAuthentication(evidencePath, fixture: configuration.fixture != nil)
+        _ = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
+        let verified = try await GmailAccess.verify(configuration: configuration, inventoryConfigPath: configPath)
+        guard let cache = verified.primary.inventoryCache else { throw RelayFailure("Missing mailbox inventories.") }
+        let prior = try cache.previousBinding(auth)
+        try await cache.carry(verified, from: prior)
+        print("Updated both development inventories. Full validation and fresh approval are still required.")
+    }
+
+    private static func previousAuthentication(_ evidencePath: String, fixture: Bool) throws -> LiveDeployment.Evidence {
         let invalid = RelayFailure("Expected private scheduled authentication evidence from the previous development binary.")
         guard RelayBuild.environment == "development",
               let data = try? LoginDeployment.readOwnedFile(evidencePath, forbiddenMode: 0o077),
               let auth = try? evidenceDecoder().decode(LiveDeployment.Evidence.self, from: data),
-              auth.schemaVersion == 2, auth.environment == (configuration.fixture == nil ? "live" : "fixture"),
+              auth.schemaVersion == 2, auth.environment == (fixture ? "fixture" : "live"),
               auth.processID > 1, auth.serviceUID == auth.deployment.loginUID, !auth.consoleAtLoginWindow,
               auth.profilesVerified, auth.verifiedScopes == LiveDeployment.scopes,
               UUID(uuidString: auth.deployment.bootSession) != nil,
               auth.deployment.executableSHA256.utf8.count == 64,
               auth.deployment.executableSHA256.allSatisfy(\.isHexDigit) else { throw invalid }
-        _ = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
-        let verified = try await GmailAccess.verify(configuration: configuration, inventoryConfigPath: configPath)
-        guard let cache = verified.primary.inventoryCache, var previous = cache.deployment?.identity,
+        return auth
+    }
+
+    private func previousBinding(_ auth: LiveDeployment.Evidence) throws -> String {
+        let invalid = RelayFailure("Previous authentication does not match this development deployment and its grants.")
+        guard var previous = deployment?.identity,
               previous.environment == "development", previous.executableSHA256 != auth.deployment.executableSHA256,
-              auth.credentialFingerprint == (verified.credentialFingerprint ?? "") else { throw invalid }
+              auth.credentialFingerprint == (credentials ?? "") else { throw invalid }
         previous.executableSHA256 = auth.deployment.executableSHA256
         guard previous == auth.deployment.identity else { throw invalid }
-        let prior = try key(cache.state, verified.credentialFingerprint, previous)
-        try await cache.carry(verified, from: prior)
-        print("Updated both development inventories. Full validation and fresh approval are still required.")
+        return try Self.key(state, credentials, previous)
     }
 
     private func carry(_ verified: VerifiedMailboxes, from prior: String) async throws {
@@ -280,11 +320,10 @@ extension InventoryCache {
                 let profile = try await currentProfile(client)
                 try await refresh(client, db: db, anchor: anchor, observed: profile.historyId, schema: schema, carrying: true)
                 let final = try await currentProfile(client)
-                guard let total = final.messagesTotal, total > 0,
-                      try db.query("SELECT history FROM \(schema).scan", decode: { $0.text(0) }) == [final.historyId],
-                      try db.query("SELECT count(*) FROM \(schema).messages", decode: { $0.text(0) }) == [String(total)] else {
-                    throw RelayFailure("Could not confirm a complete \(client.role.name) inventory. Retry later.")
+                guard try db.query("SELECT history FROM \(schema).scan", decode: { $0.text(0) }) == [final.historyId] else {
+                    throw RelayFailure("Gmail changed during inventory reconciliation. Retry later.")
                 }
+                try await verifyTotals(client, profile: final, db: db, schema: schema)
                 try db.run("UPDATE \(schema).scan SET binding = ?", [binding + client.role.rawValue])
             }
             try db.execute("COMMIT")

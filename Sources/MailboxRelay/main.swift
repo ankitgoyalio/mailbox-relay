@@ -14,7 +14,7 @@ let usage = """
            \(RelayBuild.command) enroll-login\(clientArguments) [--callback-port PORT]
            \(RelayBuild.command) --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
            \(RelayBuild.command) --config PATH validate-mailboxes PLAN
-           \(RelayBuild.command) --config PATH diagnose-transitions PLAN
+           \(RelayBuild.command) --config PATH diagnose-transitions PLAN [--previous-auth PREVIOUS_AUTH]
            \(RelayBuild.command) --config PATH carry-inventory PREVIOUS_AUTH
            \(RelayBuild.command) --config PATH activate --approve [--fixture-evidence REPORT]
            \(RelayBuild.command) --config PATH recover --approve
@@ -56,7 +56,10 @@ private enum CLICommand: String {
                 valid = arguments == ["activate", "--approve"]
                     || (arguments.count == 4 && Array(arguments.prefix(3)) == ["activate", "--approve", "--fixture-evidence"])
 
-            case .validateMailboxes, .diagnoseTransitions, .carryInventory:
+            case .diagnoseTransitions:
+                valid = arguments.count == 2 || (arguments.count == 4 && arguments[2] == "--previous-auth")
+
+            case .validateMailboxes, .carryInventory:
                 valid = arguments.count == 2
 
             case .verifyAuth, .verifyDeployment, .validationCheckpoint, .preview, .poll, .apply, .sync, .status, .recoveryReport:
@@ -212,7 +215,10 @@ do {
             try await InventoryCache.carry(configuration: configuration, configPath: path, evidencePath: arguments[1])
 
         case .diagnoseTransitions:
-            try await MailboxValidation.diagnoseTransitions(configuration: configuration, configPath: path, planPath: arguments[1])
+            try await MailboxValidation.diagnoseTransitions(
+                configuration: configuration, configPath: path, planPath: arguments[1],
+                previousAuth: arguments.count == 4 ? arguments[3] : nil
+            )
 
         case .validateMailboxes:
             try await MailboxValidation.run(configuration: configuration, configPath: path, planPath: arguments[1])

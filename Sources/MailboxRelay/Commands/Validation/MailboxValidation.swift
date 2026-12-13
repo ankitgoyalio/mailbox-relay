@@ -73,7 +73,7 @@ struct MailboxValidation {
         }
     }
 
-    static func diagnoseTransitions(configuration: RelayConfiguration, configPath: String, planPath: String) async throws {
+    static func diagnoseTransitions(configuration: RelayConfiguration, configPath: String, planPath: String, previousAuth: String?) async throws {
         let plan = try Plan.load(from: planPath)
         let mailboxes = try await GmailAccess.verify(configuration: configuration, inventoryConfigPath: configPath)
         guard let sample = plan.samples[DeliveryPath.forwarded.rawValue],
@@ -81,7 +81,7 @@ struct MailboxValidation {
               let cache = mailboxes.primary.inventoryCache else {
             throw RelayFailure("Missing forwarded Primary sample.")
         }
-        let id = try cache.primarySampleID(for: identity)
+        let id = try cache.primarySampleID(for: identity, previousAuth: previousAuth)
         guard let message = try await mailboxes.primary.messageMetadata(id: id),
               case .valid(let header) = message.identityHeader, header == identity else {
             throw RelayFailure("Could not verify the cached forwarded Primary sample.")

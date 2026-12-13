@@ -192,9 +192,16 @@ mbrelay-dev --config "$config" carry-inventory "$previous_auth"
 The command verifies the signed installation and current grants. It requires
 the same host, login UID, environment, mailbox pair, configuration, LaunchAgent
 and credentials. Both inventories must have finished pagination. It replays
-Gmail history for each cache and checks the resulting counts against positive
-profile totals. If Gmail returns a 404 for changed metadata, the relay may
-list all IDs, including Spam and Trash, to verify the missing message.
+Gmail history for each cache. If Gmail returns a 404 for changed metadata,
+the relay lists all IDs, including Spam and Trash, to verify the missing
+message and fetch metadata for additions.
+
+Both the upgrade and 404 reconciliation require a positive profile total.
+Gmail can report the full count or the count excluding messages in Spam or
+Trash. The relay separately lists each label and checks that its exact IDs
+match the reconciled metadata while history stays stable. It counts messages
+with either label once when comparing totals and keeps all of them in the
+inventory for duplicate detection.
 
 The two caches update together. A failed check leaves both originals in
 place and never starts a fresh scan. Retry after transient failures. If the
@@ -244,8 +251,16 @@ refresh, you can check the forwarded sample separately with the same plan.
 $relay --config "$config" diagnose-transitions "$relay_dir/validation-plan.json"
 ```
 
+If the development upgrade rolled back, use the same private authentication
+record from the previous signed binary to locate the cached sample.
+
+```fish
+mbrelay-dev --config "$config" diagnose-transitions "$relay_dir/validation-plan.json" --previous-auth "$previous_auth"
+```
+
 This read-only diagnostic looks up the forwarded header in the local Primary
-inventory for the current deployment and grants. It checks the Gmail ID
+inventory for the selected binary. The current grants and all other deployment
+details must still match. It leaves the inventory unchanged, checks the Gmail ID
 against current metadata and reads history from the plan checkpoint. It
 requires exactly one cached match and exactly the read → unread sequence on
 an existing message. It skips mailbox scans and cannot establish current
