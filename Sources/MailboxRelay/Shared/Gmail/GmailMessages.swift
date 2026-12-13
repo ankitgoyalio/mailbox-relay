@@ -146,10 +146,12 @@ extension GmailClient {
     }
 
     func mailboxInventory(progress: InventoryProgress? = nil) async throws -> [GmailMessageMetadata] {
-        if let inventoryCache {
-            return try await inventoryCache.load(client: self, progress: progress)
+        try await GmailReadPacer.$indexing.withValue(true) {
+            if let inventoryCache {
+                return try await inventoryCache.load(client: self, progress: progress)
+            }
+            return try await metadataForListedMessages(concurrent: true, progress: progress)
         }
-        return try await metadataForListedMessages(concurrent: true, progress: progress)
     }
 
     func inventoryPage(pageToken: String?) async throws -> (messages: [GmailMessageMetadata], nextPageToken: String?) {

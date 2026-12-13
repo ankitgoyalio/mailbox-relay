@@ -59,36 +59,6 @@ struct GmailErrorResponse: Decodable {
     }
 }
 
-actor GmailReadPacer {
-    private let clock = ContinuousClock()
-    // A metadata read can cost 20 units against Gmail's 6,000-unit per-minute limit.
-    private let spacing: Duration
-
-    init(spacing: Duration = .milliseconds(250)) {
-        self.spacing = spacing
-    }
-    private var next: ContinuousClock.Instant?
-    private var pauseUntil: ContinuousClock.Instant?
-
-    func waitForSlot() async throws {
-        while true {
-            try Task.checkCancellation()
-            let now = clock.now
-            let deadline = max(next ?? now, pauseUntil ?? now)
-            if deadline <= now {
-                next = now.advanced(by: spacing)
-                return
-            }
-            try await clock.sleep(until: deadline)
-        }
-    }
-
-    func pause(seconds: Int) {
-        let requested = clock.now.advanced(by: .seconds(seconds))
-        pauseUntil = max(pauseUntil ?? requested, requested)
-    }
-}
-
 struct GmailProfile: Decodable, Sendable {
     let emailAddress: String
     let historyId: String
@@ -222,12 +192,11 @@ struct GmailClient: Sendable {
     private func authorizedResponse(for request: URLRequest, operation: String?, approval: LiveApproval?) async throws -> Data {
         var request = request
         let read = request.httpMethod == "GET"
-        let pacer = read ? readPacer : nil
         var refreshed = false
         var retries = 0
         while true {
-            try await pacer?.waitForSlot()
             let token = try await accessToken.current()
+            try await readPacer?.waitForSlot(role)
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             try approval?.requireUnchanged()
             let data: Data
@@ -235,12 +204,15 @@ struct GmailClient: Sendable {
             do {
                 (data, http) = try await response(for: request)
             } catch let failure as GoogleRequestFailure {
-                guard let pacer, retries < 2 else { throw failure }
-                await pacer.pause(seconds: 1 << retries)
+                guard read, let pacer = readPacer, retries < 2 else { throw failure }
+                await pacer.pause(role, seconds: 1 << retries)
                 retries += 1
                 continue
             }
-            if (200..<300).contains(http.statusCode), http.statusCode != 204 { return data }
+            if (200..<300).contains(http.statusCode), http.statusCode != 204 {
+                await readPacer?.succeeded(role)
+                return data
+            }
             if http.statusCode == 401, !refreshed,
                try await accessToken.renew(rejected: token) != nil {
                 refreshed = true
@@ -253,11 +225,13 @@ struct GmailClient: Sendable {
             // error without treating missing data as proof that a message does not exist.
             let transientFailure = http.statusCode == 204 || [500, 502, 503, 504].contains(http.statusCode)
             let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init) ?? 0
-            if let pacer, (rateLimited || transientFailure), retries < 5, retryAfter <= 60 {
+            if let pacer = readPacer, rateLimited || (read && transientFailure) {
                 let delay = max(1 << retries, retryAfter)
-                await pacer.pause(seconds: delay)
-                retries += 1
-                continue
+                await pacer.pause(role, seconds: delay, throttled: rateLimited, shared: reason == .rateLimitExceeded)
+                if read, retries < 5, retryAfter <= 60 {
+                    retries += 1
+                    continue
+                }
             }
             let context = http.statusCode == 400
                 ? (operation.map { [$0] } ?? []) + (failure?.badRequestDetails ?? [])
@@ -337,15 +311,13 @@ enum GmailAccess {
             throw RelayFailure("The Primary mailbox and Secondary mailbox require separate Gmail grants.")
         }
 
-        func accountPacer() -> GmailReadPacer? {
-            guard provider is GoogleRefresh else { return nil }
-            return GmailReadPacer(spacing: configuration.fixture == nil ? .milliseconds(250) : .zero)
-        }
+        let pacer: GmailReadPacer? = configuration.fixture == nil ? .live :
+            (provider is GoogleRefresh ? GmailReadPacer(paced: false) : nil)
         var primary = client(
-            .primary, grant: primaryGrant, baseURL: baseURL, session: session, provider: provider, pacer: accountPacer()
+            .primary, grant: primaryGrant, baseURL: baseURL, session: session, provider: provider, pacer: pacer
         )
         var secondary = client(
-            .secondary, grant: secondaryGrant, baseURL: baseURL, session: session, provider: provider, pacer: accountPacer()
+            .secondary, grant: secondaryGrant, baseURL: baseURL, session: session, provider: provider, pacer: pacer
         )
         let primaryProfile = try await profile(for: primary)
         let secondaryProfile = try await profile(for: secondary)
