@@ -36,12 +36,16 @@ class Site(unittest.TestCase):
             self.assertIn("https://www.googleapis.com/auth/" + scope, policy)
         self.assertIn("30 days", policy)
         self.assertIn("login Keychain", policy)
+        for detail in ("inventory caches", "Spam and Trash", "disconnect", "backups"):
+            self.assertIn(detail, policy)
 
     def test_setup_leads_to_offline_removal(self):
         self.page.get_by_role("link", name="Setup and removal").click()
         guide = self.page.get_by_role("main")
-        for command in ("setup", "disconnect", "uninstall"):
+        for command in ("setup", "sync now", "status", "disconnect", "uninstall"):
             self.assertIn("mbrelay " + command, guide.inner_text())
+        self.assertIn("15 minutes", guide.inner_text())
+        self.assertIn("Type uninstall", guide.inner_text())
         self.assertEqual(guide.get_by_role("link", name="Google Account Connections")
                          .get_attribute("href"), "https://myaccount.google.com/connections")
 

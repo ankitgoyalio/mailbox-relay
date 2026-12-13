@@ -1,11 +1,13 @@
 <h1>Privacy policy</h1>
 <p class="lead">The planned public release runs on your Mac. It connects directly
-to Google. The publisher receives no Gmail data or credentials from the relay.</p>
+to Google over HTTPS. The publisher receives no Gmail data or credentials from the relay.</p>
 
 <h2>What Google access allows</h2>
 <p>Mailbox Relay checks account addresses to verify the pair. It uses Gmail IDs,
 Message-ID headers, labels and history to match messages and follow read status.
-It never requests message bodies or attachments, sends email or deletes messages.</p>
+Validation scans both mailboxes, including Spam and Trash, to detect duplicates.
+The relay skips updates in Spam and Trash. It never requests message bodies
+or attachments, sends email or deletes messages.</p>
 <h3>Primary mailbox</h3>
 <code>https://www.googleapis.com/auth/gmail.metadata</code>
 <p>This grants read access to headers and labels without message bodies.
@@ -19,13 +21,21 @@ Read-only access cannot update a label on a message.
 See <a href="https://developers.google.com/workspace/gmail/api/auth/scopes">Google’s Gmail permissions</a>.</p>
 
 <h2>What stays on your Mac</h2>
-<p>Each refresh token lives in a separate login Keychain item until you disconnect
-or uninstall. The relay keeps operational logs for 30 days, counting today and
-the previous 29 days in UTC. It removes older logs on the next configured run.
-The local database keeps the
-message index, history checkpoint and pending updates. Configuration, sync state
-and approval evidence survive log rotation and disconnection so you can resume
-with the same accounts. Uninstall removes these files and remaining logs.</p>
+<p>The relay stores each refresh token in a separate login Keychain item for
+scheduled access. Local inventory caches hold Gmail message IDs, label IDs and
+Message-ID headers from both mailboxes so validation can resume. The sync
+database keeps a message index, history checkpoint and pending updates.</p>
+<p>Operational logs can include run times, counts, health checks, local identifiers
+and authentication fingerprints. The relay keeps daily logs for 30 days, counting
+today and the previous 29 days in UTC. It removes older logs on the next
+configured run. Inventory caches, sync state, validation files and approvals
+can remain until you uninstall.</p>
+<p><code>mbrelay disconnect</code> requests revocation and removes both Keychain items.
+It keeps the service,
+logs, account settings, inventories, database, validation files and approvals.
+You can reconnect the same pair. To delete the relay’s files and credentials
+for this installation, follow the <a href="setup.html">uninstall instructions</a>.
+Delete any separate reports or backups you made yourself.</p>
 <p>The relay uses Google data only for read-status sync. It does not sell or share
 it with third parties or use it for advertising or training models.
 Mailbox Relay’s use and transfer of information received from Google APIs follows
