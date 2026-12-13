@@ -24,8 +24,12 @@ extension CLIIntegrationTests {
             enrolling = false
             server.clearRequests()
             mailbox.history[HistoryPage("90")] = GmailResponse(404)
-            try #expect(relay.run("sync").stderr.contains("recovery-report"))
-            try #expect(relay.success("sync").contains("Health: History gap"))
+            let failure = try relay.run("sync")
+            #expect(failure.stderr.contains("recovery-report"))
+            #expect(failure.stdout.contains("Notification: Mailbox Relay — Indexing needs attention."))
+            let paused = try relay.success("sync")
+            #expect(paused.contains("Health: History gap"))
+            #expect(!paused.contains("Notification:"))
             try #expect(relay.success("recovery-report").contains("Checkpoint: 90"))
             try relay.success("recover", "--approve")
             try #expect(relay.success("sync").contains("Activation: inactive"))
@@ -90,6 +94,53 @@ extension CLIIntegrationTests {
         }
 
         @Test
+        func loginServiceNotifiesOncePerIndexingFailureAndRearmsAfterRecovery() throws {
+            let mailbox = ActivationMailbox()
+            var denied: String?
+            let server = try FakeGmail { request in
+                if !request.path.hasPrefix("/gmail/") { return consent(request) }
+                if request.token == denied, request.path == (denied == primaryToken ? profilePath : messagesPath) {
+                    return GmailResponse(403, ["error": ["message": "private-id", "errors": [["reason": "insufficientPermissions"]]]])
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("setup")
+            for token in [primaryToken, secondaryToken, primaryToken] {
+                denied = token
+                let failure = try relay.run("sync")
+                #expect(failure.status != 0)
+                let notices = failure.stdout.split(separator: "\n").filter { $0.hasPrefix("Notification:") }
+                #expect(notices == ["Notification: Mailbox Relay — Indexing needs attention. Run mbrelay-dev status to review the failure."])
+                try #expect(!relay.run("sync").stdout.contains("Notification:"))
+            }
+            denied = nil
+            try #expect(relay.success("sync").contains("Both mailboxes indexed."))
+            try #expect(!relay.success("sync").contains("Notification:"))
+        }
+
+        @Test
+        func loginServiceQuietlyRebuildsAfterAnExpiredPageToken() throws {
+            let mailbox = ActivationMailbox()
+            mailbox.primaryPages = [["p-existing"], mailbox.primary.keys.filter { $0 != "p-existing" }]
+            var expired = true
+            let server = try FakeGmail { request in
+                if !request.path.hasPrefix("/gmail/") { return consent(request) }
+                if expired, request.token == primaryToken, request.path == messagesPath, request.query["pageToken"] != nil {
+                    return GmailResponse(400)
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("setup")
+            let interrupted = try relay.run("sync")
+            #expect(interrupted.status != 0)
+            #expect(!interrupted.stdout.contains("Notification:"))
+            expired = false
+            try #expect(relay.success("sync").contains("Both mailboxes indexed."))
+        }
+
+        @Test
         func loginServiceResumesSetupAfterTerminalExitAndNetworkRecovery() throws {
             let mailbox = ActivationMailbox()
             mailbox.primaryPages = [["p-existing"], mailbox.primary.keys.filter { $0 != "p-existing" }]
@@ -110,16 +161,21 @@ extension CLIIntegrationTests {
             let relay = try RelayCLI(RelayConfiguration(server.baseURL))
             try relay.success("setup")
             enrolling = false
-            try #expect(relay.run("sync").status != 0)
+            let interrupted = try relay.run("sync")
+            #expect(interrupted.status != 0)
+            #expect(!interrupted.stdout.contains("Notification:"))
             #expect(server.requests.contains { $0.path == messagesPath && $0.token == secondaryToken })
             #expect(server.requests.contains { $0.path == messagesPath + "/p-existing" })
             offline = false
             server.clearRequests()
-            try #expect(relay.success("sync").contains("Activation: inactive"))
+            let resumed = try relay.success("sync")
+            #expect(resumed.contains("Activation: inactive"))
+            let notices = resumed.split(separator: "\n").filter { $0.hasPrefix("Notification:") }
+            #expect(notices == ["Notification: Mailbox Relay — Both mailboxes indexed. Sync is paused until validation and approval."])
             #expect(server.requests.contains { $0.path == messagesPath && $0.query["pageToken"] != nil })
             #expect(!server.requests.contains { $0.path == messagesPath + "/p-existing" || $0.method != "GET" })
             server.clearRequests()
-            try relay.success("sync")
+            try #expect(!relay.success("sync").contains("Notification:"))
             #expect(server.requests.allSatisfy { $0.path == profilePath })
             let evidence = try mailboxEvidence(relay)
             #expect(!server.requests.contains { $0.path == messagesPath })

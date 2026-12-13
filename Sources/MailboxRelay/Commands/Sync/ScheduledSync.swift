@@ -76,16 +76,23 @@ enum ScheduledSync {
             _ = try LoginDeployment.capture(configuration: configuration, configPath: configPath)
             try LiveDeployment.requireLaunchdParent()
         }
-        func recordFailure(_ error: any Error, in state: RelayState) throws {
+        func recordFailure(_ error: any Error, in state: RelayState, indexingStage: String? = nil) throws {
             let rejected = (error as? RejectedGrant)?.role
-            guard let role = try state.recordScheduledFailure(failureMessage(for: error), rejected: rejected),
-                  let notice = ReconnectNotice(role.rawValue) else { return }
+            if let role = try state.recordScheduledFailure(failureMessage(for: error), rejected: rejected),
+               let notice = RelayNotice(rawValue: role.rawValue) {
+                notify(notice)
+            } else if let indexingStage, let event = indexingFailureEvent(error, stage: indexingStage),
+                      try state.claimIndexingNotice(event) {
+                notify(.indexingBlocked)
+            }
+        }
+        func notify(_ notice: RelayNotice) {
             if configuration.fixture != nil {
                 print("Notification: \(notice.title) — \(notice.body)")
             } else if let app = RelayBuild.verifiedNotificationApp() {
                 let launch = Process()
                 launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-                launch.arguments = ["-g", "-n", app.path, "--args", notice.role]
+                launch.arguments = ["-g", "-n", app.path, "--args", notice.rawValue]
                 launch.standardError = FileHandle.nullDevice
                 try? launch.run()
                 if launch.isRunning { launch.waitUntilExit() }
@@ -117,10 +124,13 @@ enum ScheduledSync {
                         verified = try await LiveDeployment.verify(configuration: configuration, configPath: configPath, log: log, reconnectEvidence: evidence)
                     }
                     if let evidence { try state?.recordReconnectEvidence(evidence) }
-                    if let id = status.indexingID, let state { indexing = try (verified, id, state.initialCheckpoint()) }
+                    if let id = status.indexingID, let state {
+                        try state.clearVerificationNotices()
+                        indexing = try (verified, id, state.initialCheckpoint())
+                    }
                     try state?.finishScheduledRun()
                 } catch {
-                    try recordFailure(error, in: state ?? createState())
+                    try recordFailure(error, in: state ?? createState(), indexingStage: status.indexingID == nil ? nil : "verify")
                     throw error
                 }
                 if configuration.fixture != nil || pause != nil {
@@ -178,15 +188,18 @@ enum ScheduledSync {
                 guard let state, try state.status().indexingID == indexingID else { return }
                 if error is GmailHistoryExpired, try state.initialCheckpoint() == checkpoint {
                     try state.latchHistoryGap(expiredCheckpoint: checkpoint)
+                    notify(.indexingBlocked)
                     throw RelayFailure(GapRecovery.guidance)
                 }
-                try recordFailure(error, in: state)
+                try recordFailure(error, in: state, indexingStage: "scan")
                 throw error
             }
             return
         }
         try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, _ in
-            if try state?.status().indexingID == indexingID { try state?.finishIndexing() }
+            guard let state, try state.status().indexingID == indexingID else { return }
+            try state.finishIndexing()
+            notify(.indexed)
         }
     }
 
@@ -219,6 +232,24 @@ enum ScheduledSync {
             }
             defer { group.cancelAll() }
             _ = try await group.next()
+        }
+    }
+
+    private static func indexingFailureEvent(_ error: any Error, stage: String) -> String? {
+        switch error {
+            case let http as GmailHTTPError:
+                guard !http.willRebuildInventory, (400..<500).contains(http.statusCode), ![408, 429].contains(http.statusCode),
+                      http.reason?.isRateLimit != true, http.reason != .dailyLimitExceeded else { return nil }
+                return "\(stage):\(http.role.rawValue):\(http.statusCode):\(http.reason?.rawValue ?? "")"
+
+            case GoogleRequestFailure.refresh(let role, let code) where (400..<500).contains(code) && ![408, 429].contains(code):
+                return "\(stage):oauth:\(role.rawValue):\(code)"
+
+            case is RelayFailure where stage == "verify":
+                return "verify:configuration"
+
+            default:
+                return nil
         }
     }
 
