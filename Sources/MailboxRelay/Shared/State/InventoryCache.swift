@@ -4,6 +4,7 @@ import Darwin
 import Foundation
 
 struct InventoryCache: Sendable {
+    let log: OperationalLog
     private let path: String
     private let binding: String
     private let state: StateBinding
@@ -11,6 +12,7 @@ struct InventoryCache: Sendable {
     private let credentials: String?
 
     init(configuration: RelayConfiguration, configPath: String, credentials: String?) throws {
+        log = OperationalLog(configuration: configuration, configPath: configPath)
         path = try RelayState.stateURL(configuration: configuration, configPath: configPath).path
         state = StateBinding(configuration: configuration)
         var deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
@@ -80,14 +82,45 @@ struct InventoryCache: Sendable {
         let file = path + "." + client.role.rawValue + ".inventory"
         let lock = try RelayState.openPrivateFile(file + ".lock")
         defer { close(lock) }
-        try RelayState.acquireLock(lock, wait: false)
+        do {
+            try RelayState.acquireLock(lock, wait: false)
+        } catch is RelayBusy where identity != nil {
+            // Sync must still prove uniqueness while validation owns the shared cache.
+            return try await load(client, db: SQLiteDatabase(path: ":memory:"), matching: identity, progress: progress)
+        }
         let descriptor = try RelayState.openPrivateFile(file)
         defer { close(descriptor) }
         var info = stat()
         guard fstat(descriptor, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
             throw RelayFailure("Mailbox inventory requires private storage.")
         }
+        // Only discard confirmed corruption under this mailbox's lock. A busy
+        // database or an I/O error must leave completed pages intact.
+        if info.st_size > 0, try !SQLiteDatabase(path: file).passesQuickCheck() {
+            guard ftruncate(descriptor, 0) == 0 else {
+                throw RelayFailure("Could not reset the damaged mailbox inventory.")
+            }
+        }
         let db = try SQLiteDatabase(path: file)
+        do {
+            return try await load(client, db: db, matching: identity, progress: progress)
+        } catch is DamagedMetadata {
+            try db.execute("DELETE FROM scan")
+            return try await load(client, db: db, matching: identity, progress: progress)
+        }
+    }
+
+    private struct DamagedMetadata: Error {}
+
+    private func decode(_ json: String?, id: String?) throws -> GmailMessageMetadata {
+        guard let json, let message = try? JSONDecoder().decode(GmailMessageMetadata.self, from: Data(json.utf8)),
+              message.id == id else { throw DamagedMetadata() }
+        return message
+    }
+
+    private func load(
+        _ client: GmailClient, db: SQLiteDatabase, matching identity: MessageIdentity?, progress: InventoryProgress?
+    ) async throws -> [GmailMessageMetadata] {
         try db.execute("""
             CREATE TABLE IF NOT EXISTS scan (binding TEXT NOT NULL, history TEXT NOT NULL, token TEXT);
             CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, metadata TEXT NOT NULL, identity TEXT);
@@ -95,6 +128,12 @@ struct InventoryCache: Sendable {
             CREATE TABLE IF NOT EXISTS tokens (token TEXT PRIMARY KEY);
             """)
         let key = binding + client.role.rawValue
+        // A final validation refresh already measures the entire nested load.
+        let phaseLog = client.indexingAttempts == nil ? log : nil
+        var metrics = IndexingMetrics()
+        var client = client
+        if phaseLog != nil { client.indexingAttempts = metrics.attempts }
+        defer { metrics.write(to: phaseLog, role: client.role) }
         var current = try await currentProfile(client).historyId
         var history = current
         let saved = try db.query("SELECT history, token FROM scan WHERE binding = ?", [key]) { ($0.text(0), $0.text(1)) }.first
@@ -105,14 +144,19 @@ struct InventoryCache: Sendable {
             try db.execute("DELETE FROM scan; DELETE FROM messages; DELETE FROM tokens")
         }
         let reused = try count(db)
-        await progress?(reused, reused)
-        if token != nil || saved == nil {
+        metrics.resumed = token != nil
+        metrics.reused = reused
+        metrics.indexed = reused
+        let needsScan = token != nil || saved == nil
+        if needsScan {
+            await progress?(reused, reused, .scanning)
             repeat {
                 let page: (messages: [GmailMessageMetadata], nextPageToken: String?)
                 do {
                     page = try await client.inventoryPage(pageToken: token)
-                } catch let error as GmailHTTPError where token != nil && [400, 404, 410].contains(error.statusCode) {
+                } catch var error as GmailHTTPError where token != nil && [400, 404, 410].contains(error.statusCode) {
                     try db.execute("DELETE FROM scan")
+                    error.willRebuildInventory = true
                     throw error
                 }
                 token = page.nextPageToken
@@ -128,15 +172,26 @@ struct InventoryCache: Sendable {
                     try db.execute("DELETE FROM scan")
                     try db.run("INSERT INTO scan VALUES (?, ?, ?)", [key, history, token])
                 }
-                await progress?(try count(db), reused)
+                metrics.indexed = try count(db)
+                if token != nil { await progress?(metrics.indexed, reused, .scanning) }
             } while token != nil
+        }
+        await progress?(metrics.indexed, reused, .refresh)
+        metrics.completed = true
+        metrics.write(to: phaseLog, role: client.role)
+        metrics = IndexingMetrics(phase: "refresh")
+        if phaseLog != nil { client.indexingAttempts = metrics.attempts }
+        if needsScan {
             current = try await currentProfile(client).historyId
         }
         try await refresh(client, db: db, anchor: history, observed: current)
-        let sql = "SELECT metadata FROM messages" + (identity == nil ? "" : " WHERE identity = ?")
-        return try db.query(sql, identity.map { [$0.value] } ?? []) { row in
-            try JSONDecoder().decode(GmailMessageMetadata.self, from: Data((row.text(0) ?? "").utf8))
+        let sql = "SELECT metadata, id FROM messages" + (identity == nil ? "" : " WHERE identity = ?")
+        let messages = try db.query(sql, identity.map { [$0.value] } ?? []) { row in
+            try decode(row.text(0), id: row.text(1))
         }
+        await progress?(messages.count, reused, .complete)
+        metrics.completed = true
+        return messages
     }
 
     private func currentProfile(_ client: GmailClient) async throws -> GmailProfile {
@@ -178,7 +233,10 @@ struct InventoryCache: Sendable {
             } catch is GmailHistoryExpired {
                 if carrying { throw RelayFailure("Expired \(client.role.name) history. Cannot carry this inventory.") }
                 try db.execute("DELETE FROM scan")
-                throw RelayFailure("Expired \(client.role.name) inventory history. Retry to rebuild the inventory.")
+                throw ExpiredHistorySource(
+                    role: client.role, checkpoint: history,
+                    errorDescription: "Expired \(client.role.name) inventory history. Retry to rebuild the inventory."
+                )
             }
             guard let end = UInt64(changes.history), let observed = UInt64(current), end >= observed,
                   let start = UInt64(history), end > start else {
@@ -238,13 +296,10 @@ struct InventoryCache: Sendable {
         let failure = RelayFailure("Could not confirm a complete \(client.role.name) inventory. Retry later.")
         guard let total = profile.messagesTotal, total > 0 else { throw failure }
         let replaced = removed.union(updated.map(\.id))
-        let decoder = JSONDecoder()
         let cached = try db.query("SELECT id, metadata FROM \(schema).messages") { row -> GmailMessageMetadata? in
             guard let id = row.text(0), !id.isEmpty, let json = row.text(1) else { throw failure }
             if replaced.contains(id) { return nil }
-            let message = try decoder.decode(GmailMessageMetadata.self, from: Data(json.utf8))
-            guard id == message.id else { throw failure }
-            return message
+            return try decode(json, id: id)
         }
         let messages = cached.compactMap { $0 } + updated
         // A profile may omit Spam and Trash. Even an exact count can mask

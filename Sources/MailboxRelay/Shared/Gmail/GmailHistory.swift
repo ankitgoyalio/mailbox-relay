@@ -4,6 +4,24 @@ import Foundation
 
 struct GmailHistoryExpired: Error {}
 
+struct ExpiredHistorySource: LocalizedError {
+    let role: MailboxRole
+    let checkpoint: String
+    let errorDescription: String?
+
+    // A validation sample or scan may have expired independently of setup.
+    func confirmSetupExpiry(_ initial: String, primary: GmailClient) async throws {
+        guard role == .primary else { throw self }
+        guard checkpoint != initial else { return }
+        do {
+            _ = try await primary.primaryHistory(after: initial)
+        } catch is GmailHistoryExpired {
+            return
+        }
+        throw self
+    }
+}
+
 enum PrimaryHistoryChange {
     case delivered(String)
     case deleted(String)

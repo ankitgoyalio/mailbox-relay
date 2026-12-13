@@ -108,6 +108,7 @@ enum Uninstall {
 
     private static let unsafe = RelayFailure("Unsafe relay installation path. Check ownership and links before retrying uninstall.")
     private static let owned = Set([
+        "gmail-pacing", "gmail-pacing.lock", "gmail-pacing.primary", "gmail-pacing.secondary",
         "relay.json", "relay.json.sqlite3", "relay.json.sqlite3-wal", "relay.json.sqlite3-shm", "relay.json.sqlite3-journal",
         "validation-plan.json", "validation.jsonl", "validation.err", "sync-approval.json", "recovery-approval.json"
     ]).union(MailboxRole.allCases.flatMap { role in

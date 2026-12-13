@@ -248,13 +248,19 @@ extension CLIIntegrationTests {
             let samples = relay.scratch.file("samples.json")
             try writeValidationPlan(to: samples, start: "100", identities: identities)
             let result = try relay.run("validate-mailboxes", samples.path)
-            let inventories = [
+            let privateState = [
+                "relay.json.sqlite3", "relay.json.sqlite3.lock",
                 "relay.json.sqlite3.primary.inventory", "relay.json.sqlite3.primary.inventory.lock",
                 "relay.json.sqlite3.secondary.inventory", "relay.json.sqlite3.secondary.inventory.lock"
             ]
             let files = try relay.scratch.contents()
-            #expect(files.filter { !inventories.contains($0) } == ["relay.json", "samples.json"])
-            for name in files where inventories.contains(name) {
+            #if MBRELAY_PRODUCTION
+            let logs = "Logs-production"
+            #else
+            let logs = "Logs-development"
+            #endif
+            #expect(files.filter { !privateState.contains($0) && $0 != logs } == ["relay.json", "samples.json"])
+            for name in files where privateState.contains(name) {
                 let attributes = try FileManager.default.attributesOfItem(atPath: relay.scratch.file(name).path)
                 #expect(attributes[.posixPermissions] as? Int == 0o600)
             }

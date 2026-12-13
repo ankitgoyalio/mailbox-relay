@@ -27,6 +27,18 @@ final class SQLiteDatabase {
 
     deinit { sqlite3_close(handle) }
 
+    func passesQuickCheck() throws -> Bool {
+        do {
+            return try query("PRAGMA quick_check(1)") { $0.text(0) } == ["ok"]
+        } catch {
+            switch sqlite3_errcode(handle) {
+                case SQLITE_CORRUPT, SQLITE_NOTADB: return false
+
+                default: throw error
+            }
+        }
+    }
+
     func execute(_ sql: String) throws {
         try check(sqlite3_exec(handle, sql, nil, nil, nil))
     }
@@ -84,6 +96,7 @@ final class SQLiteDatabase {
     }
 
     private func check(_ result: Int32, expecting expected: Int32 = SQLITE_OK) throws {
+        if result == SQLITE_BUSY || result == SQLITE_LOCKED { throw RelayBusy() }
         guard result == expected else {
             throw RelayFailure("Could not use relay SQLite storage (SQLite \(result)).")
         }

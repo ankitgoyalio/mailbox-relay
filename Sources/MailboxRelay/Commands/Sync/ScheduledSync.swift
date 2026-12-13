@@ -21,7 +21,7 @@ enum ScheduledSync {
         try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
             let status = try state.status()
             guard status.progress.historyGap == nil else {
-                throw RelayFailure("History gap. Review recovery-report and approve recovery before activating sync.")
+                throw RelayFailure(GapRecovery.guidance)
             }
             let liveApproval = try deployment.map(LiveApproval.load(deployment:))
             if status.awaitingApproval {
@@ -42,7 +42,19 @@ enum ScheduledSync {
                     inventoryConfigPath: configPath
                 )
                 if status.activation == nil {
-                    let fresh = try await FreshCheckpoint.capture(using: mailboxes)
+                    let checkpoint = try state.initialCheckpoint()
+                    let batch: PrimaryHistoryBatch
+                    do {
+                        batch = try await mailboxes.primary.primaryHistory(after: checkpoint)
+                        guard let end = UInt64(batch.checkpoint), let observed = UInt64(mailboxes.primaryProfile.historyId),
+                              end >= observed else { throw RelayFailure("Incomplete Primary history during activation.") }
+                    } catch is GmailHistoryExpired {
+                        try state.latchHistoryGap(expiredCheckpoint: checkpoint)
+                        throw RelayFailure(GapRecovery.guidance)
+                    }
+                    let secondary = try await mailboxes.secondary.mailboxInventory()
+                    let fresh = try await FreshCheckpoint(historyID: checkpoint, inventory: mailboxes.primary.mailboxInventory())
+                    try await ActivationReview.confirm(primary: fresh.inventory, secondary: secondary, batch: batch)
                     try liveApproval?.requireUnchanged()
                     try state.activate(from: fresh, approval: fingerprint)
                 } else {
@@ -64,6 +76,33 @@ enum ScheduledSync {
             _ = try LoginDeployment.capture(configuration: configuration, configPath: configPath)
             try LiveDeployment.requireLaunchdParent()
         }
+        func recordFailure(_ error: any Error, in state: RelayState, indexingStage: IndexingStage? = nil) throws {
+            let rejected = (error as? RejectedGrant)?.role
+            if let role = try state.recordScheduledFailure(failureMessage(for: error), rejected: rejected),
+               let notice = RelayNotice(rawValue: role.rawValue) {
+                notify(notice)
+            } else if let indexingStage, let event = indexingFailureEvent(error, stage: indexingStage),
+                      try state.claimIndexingNotice(event) {
+                notify(.indexingBlocked)
+            }
+        }
+        func notify(_ notice: RelayNotice) {
+            if configuration.fixture != nil {
+                print("Notification: \(notice.title) — \(notice.body)")
+            } else if let app = RelayBuild.verifiedNotificationApp() {
+                let launch = Process()
+                launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                launch.arguments = ["-g", "-n", app.path, "--args", notice.rawValue]
+                launch.standardError = FileHandle.nullDevice
+                try? launch.run()
+                if launch.isRunning { launch.waitUntilExit() }
+            }
+        }
+
+        // Keep the worker lock across the scan, but release the state lock so disconnect can cancel it.
+        var worker: Int32 = -1
+        defer { if worker >= 0 { close(worker) } }
+        var indexing: (mailboxes: VerifiedMailboxes, id: String, checkpoint: String)?
         try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, createState in
             let status = try state?.status() ?? RelayStatus(progress: .empty, pending: [])
             if status.blocksSync { return }
@@ -71,34 +110,27 @@ enum ScheduledSync {
                 try printStatus(status, fixture: configuration.fixture != nil, log: log)
                 return
             }
-            func recordFailure(_ error: any Error, in state: RelayState) throws {
-                let rejected = (error as? RejectedGrant)?.role
-                guard let role = try state.recordScheduledFailure(failureMessage(for: error), rejected: rejected),
-                      let notice = ReconnectNotice(role.rawValue) else { return }
-                if configuration.fixture != nil {
-                    print("Notification: \(notice.title) — \(notice.body)")
-                } else if let app = RelayBuild.verifiedNotificationApp() {
-                    let launch = Process()
-                    launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-                    launch.arguments = ["-g", "-n", app.path, "--args", notice.role]
-                    launch.standardError = FileHandle.nullDevice
-                    try? launch.run()
-                    if launch.isRunning { launch.waitUntilExit() }
-                }
+            if status.indexingID != nil {
+                worker = try RelayState.openPrivateFile(configPath, readOnly: true)
+                try RelayState.acquireLock(worker, wait: false)
             }
-
             func verifyReadOnly(pause: String? = nil) async throws {
                 do {
                     let evidence = status.awaitingApproval ? (status.reconnectEvidence ?? UUID().uuidString) : nil
+                    let verified: VerifiedMailboxes
                     if configuration.fixture != nil {
-                        _ = try await GmailAccess.verify(configuration: configuration)
+                        verified = try await GmailAccess.verify(configuration: configuration, inventoryConfigPath: configPath)
                     } else {
-                        try await LiveDeployment.verify(configuration: configuration, configPath: configPath, log: log, reconnectEvidence: evidence)
+                        verified = try await LiveDeployment.verify(configuration: configuration, configPath: configPath, log: log, reconnectEvidence: evidence)
                     }
                     if let evidence { try state?.recordReconnectEvidence(evidence) }
+                    if let id = status.indexingID, let state {
+                        try state.clearVerificationNotices()
+                        indexing = try (verified, id, state.initialCheckpoint())
+                    }
                     try state?.finishScheduledRun()
                 } catch {
-                    try recordFailure(error, in: state ?? createState())
+                    try recordFailure(error, in: state ?? createState(), indexingStage: status.indexingID == nil ? nil : .verify)
                     throw error
                 }
                 if configuration.fixture != nil || pause != nil {
@@ -146,6 +178,92 @@ enum ScheduledSync {
                 throw error
             }
             try printStatus(state.status(), fixture: configuration.fixture != nil, log: log)
+        }
+
+        guard let (mailboxes, indexingID, checkpoint) = indexing else { return }
+        do {
+            try await index(mailboxes, configuration: configuration, configPath: configPath, id: indexingID, checkpoint: checkpoint)
+        } catch {
+            try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, _ in
+                guard let state, try state.status().indexingID == indexingID else { return }
+                if error is GmailHistoryExpired, try state.initialCheckpoint() == checkpoint {
+                    try state.latchHistoryGap(expiredCheckpoint: checkpoint)
+                    notify(.indexingBlocked)
+                    throw RelayFailure(GapRecovery.guidance)
+                }
+                try recordFailure(error, in: state, indexingStage: .scan)
+                throw error
+            }
+            return
+        }
+        try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, _ in
+            guard let state, try state.status().indexingID == indexingID else { return }
+            try state.finishIndexing()
+            notify(.indexed)
+        }
+    }
+
+    private static func index(
+        _ mailboxes: VerifiedMailboxes, configuration: RelayConfiguration, configPath: String, id: String, checkpoint: String
+    ) async throws {
+        @Sendable
+        func stillScheduled() throws -> Bool {
+            try RelayState.readStatus(configuration: configuration, configPath: configPath).indexingID == id
+        }
+        guard try stillScheduled() else { return }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                do {
+                    try await withThrowingTaskGroup(of: Void.self) { scans in
+                        for client in [mailboxes.primary, mailboxes.secondary] {
+                            scans.addTask {
+                                let start = ContinuousClock.now
+                                let profile = client.role == .primary ? mailboxes.primaryProfile : mailboxes.secondaryProfile
+                                _ = try await client.mailboxInventory { indexed, reused, phase in
+                                    let snapshot = IndexingProgress(
+                                        phase: phase, indexed: indexed, reused: reused, total: profile.messagesTotal, elapsed: ContinuousClock.now - start
+                                    )
+                                    try? await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, _ in
+                                        try state?.recordProgress(snapshot, role: client.role, id: id)
+                                    }
+                                }
+                            }
+                        }
+                        // Let the healthy mailbox commit its pages before reporting a peer failure.
+                        try await scans.waitForAll()
+                    }
+                } catch let expired as ExpiredHistorySource where expired.role == .primary {
+                    try await expired.confirmSetupExpiry(checkpoint, primary: mailboxes.primary)
+                    throw GmailHistoryExpired()
+                }
+                // The login scan can start long after setup captured its checkpoint.
+                if checkpoint != mailboxes.primaryProfile.historyId {
+                    _ = try await mailboxes.primary.primaryHistory(after: checkpoint)
+                }
+            }
+            group.addTask {
+                repeat { try await Task.sleep(for: .seconds(1)) } while try stillScheduled()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
+    private static func indexingFailureEvent(_ error: any Error, stage: IndexingStage) -> String? {
+        switch error {
+            case let http as GmailHTTPError:
+                guard !http.willRebuildInventory, (400..<500).contains(http.statusCode), ![408, 429].contains(http.statusCode),
+                      http.reason?.isRateLimit != true, http.reason != .dailyLimitExceeded else { return nil }
+                return stage.event("\(http.role.rawValue):\(http.statusCode):\(http.reason?.rawValue ?? "")")
+
+            case GoogleRequestFailure.refresh(let role, let code) where (400..<500).contains(code) && ![408, 429].contains(code):
+                return stage.event("oauth:\(role.rawValue):\(code)")
+
+            case is RelayFailure:
+                return stage.event("configuration")
+
+            default:
+                return nil
         }
     }
 

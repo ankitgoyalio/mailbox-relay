@@ -12,7 +12,7 @@ struct RelayFailure: LocalizedError {
     var errorDescription: String? { message }
 }
 
-enum MailboxRole: String, CaseIterable, Sendable {
+enum MailboxRole: String, CaseIterable, Codable, Sendable {
     case primary
     case secondary
 

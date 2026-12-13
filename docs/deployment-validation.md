@@ -111,11 +111,35 @@ applies the same cutoff to each file’s last modification date in UTC, even
 before the daily log directory exists. It removes each expired file as a
 whole and skips symbolic links, hard-linked files and files owned by others.
 
-The JSON lines contain sync times, counts and health flags or authentication
+The validation JSON lines contain sync times, counts and health flags or authentication
 evidence with scopes, local identifiers and fingerprints. Errors record the
 time and a generic failure notice. Use `status` for troubleshooting. The
 database, Checkpoint, Pending updates, validation reports and evidence copied
 into `sync-approval.json` stay outside rotation.
+
+Inspect recent indexing activity locally with the selected relay and directory.
+
+```fish
+set logs "$relay_dir/Logs-"($relay --environment)
+tail -n 12 "$logs/indexing."(date -u +%F)".jsonl"
+```
+
+Each line covers one phase for the Primary or Secondary mailbox. Use
+`startedAt` (UTC) to group records from the same inventory session. The
+`scan` phase counts committed messages in `indexed`, including `reused`
+messages from earlier pages. A resumed scan continues from a saved page.
+A fully cached scan can reuse everything with `resumed` false. Throughput
+counts only newly indexed messages per scan second, including retry delays.
+`refresh` measures history reconciliation and inventory loading.
+`finalRefresh` measures validation’s recheck after both scans finish.
+Compare `seconds` separately for each mailbox since they can run concurrently.
+
+`requests` counts Gmail attempts within the phase, including `retries`.
+It excludes grant exchanges and setup checks. An error or cancellation
+records `interrupted`. A forced termination can prevent the last line from
+being written. A completed scan alone does not establish readiness for sync.
+These private files follow the same 30-day rotation and contain no message
+content, identifiers or credentials. The relay sends no telemetry.
 
 To ask for help, review the output locally and copy only the relevant time,
 environment and error or health summary into your support message. Remove
@@ -215,7 +239,9 @@ exact matches independently. The operator confirms the actual delivery paths.
 If an expected Secondary copy never arrived, record the failed path and
 investigate before activation.
 
-Start with the existing forwarded Primary example unread. Capture the
+Choose an existing forwarded example already unread in both mailboxes.
+The validation read and unread actions count as ordinary changes. Replay
+can mark a previously read Secondary copy unread. Capture the
 checkpoint using the installed relay as the signed-in user.
 
 ```fish
@@ -277,8 +303,8 @@ The relay checks each inventory against Gmail history before reuse. If a
 page token or inventory history expires, the command fails. Retry to rebuild
 the affected inventory. If the validation plan's own history has expired,
 capture a new validation checkpoint and repeat the known actions instead.
-First activation can reuse the Primary inventory and still establishes a
-fresh sync Checkpoint. A saved inventory never grants approval.
+First activation refreshes both inventories and retains the initial
+Checkpoint. A saved inventory never grants approval.
 
 Require `environment: live` and `passed: true`. All three paths can pass with
 one eligible exact match in each mailbox. The forwarded example and direct
@@ -348,9 +374,12 @@ $relay --config "$config" activate --approve
 $relay --config "$config" status
 ```
 
-First activation establishes a fresh Primary checkpoint, rebuilds the identity
-index and discards the read-only queue. The next scheduled run can apply later
-eligible changes. Preview mismatches require a separate cleanup decision.
+At first activation, review both mailbox totals, unique pairs, pending updates,
+ambiguous matches and pre-existing mismatches. Type `yes` to enable sync.
+Any other answer cancels activation. The next scheduled run replays the
+latest eligible change per message from the initial checkpoint. Missing
+copies get an hour from first processing. Pre-existing mismatches alone
+do not trigger writes.
 
 ## Reconnect the same mailbox pair
 

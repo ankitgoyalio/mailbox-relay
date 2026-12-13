@@ -33,14 +33,26 @@ struct RelayProgress {
     static let empty = Self(checkpoint: nil, lastSuccessfulRun: nil, historyGap: nil)
 }
 
+struct RelayBusy: LocalizedError {
+    var errorDescription: String? { "Relay busy. Check \(RelayBuild.command) status and try again later." }
+}
+
+enum IndexingStage: String {
+    case verify, scan
+
+    func event(_ detail: String) -> String { rawValue + ":" + detail }
+}
+
 struct PendingUpdate {
     let primaryID: String
     let isUnread: Bool
     let queuedAt: String
     let waitingForCopy: Bool
+    var lookupStartedAt: String?
 
     func lookupDeadline() throws -> Date {
-        try Date(queuedAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)).addingTimeInterval(3600)
+        guard let lookupStartedAt else { throw RelayFailure("Pending update lookup has not started.") }
+        return try Date(lookupStartedAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)).addingTimeInterval(3600)
     }
 }
 
@@ -60,6 +72,9 @@ struct RelayStatus {
     var scheduledFailure: String? = nil
     var awaitingApproval = false
     var reconnectEvidence: String?
+    var indexingID: String?
+    var validationPassed = false
+    var indexingProgress: [MailboxRole: IndexingProgress] = [:]
     enum Connection {
         case connected, interrupted, removing, disconnected, reconnecting(MailboxRole)
     }
@@ -84,13 +99,32 @@ struct RelayStatus {
                 health = if progress.historyGap != nil { "History gap" }
                 else if rejectedGrant != nil { "Paused" }
                 else if scheduledFailure != nil { "Failed" }
-                else if pause != nil { "Paused" }
+                else if indexingID != nil { "Indexing" }
+                else if pause != nil || !indexingProgress.isEmpty { "Paused" }
                 else if progress.checkpoint != nil { "Ready" }
                 else { "Awaiting first poll" }
         }
         print("Environment: \(RelayBuild.environment)")
         print("Health: \(health)")
         print("Activation: \(blocksSync || awaitingApproval || activation == nil ? "inactive" : "active")")
+        if blocksSync || progress.historyGap != nil || rejectedGrant != nil || awaitingApproval {
+            print("Sync: paused")
+        } else if indexingID != nil {
+            print("Sync: paused during initial indexing")
+        } else if activation == nil, !indexingProgress.isEmpty {
+            print(validationPassed ? "Sync: paused pending approval" : "Sync: paused pending validation and approval")
+        } else {
+            print(activation != nil && pause == nil ? "Sync: active" : "Sync: paused")
+        }
+        if !blocksSync {
+            for role in MailboxRole.allCases {
+                if let scan = indexingProgress[role] {
+                    print(scan.report(for: role))
+                } else if indexingID != nil {
+                    print("\(role.rawValue.capitalized): waiting to scan")
+                }
+            }
+        }
         if let pause { print("Pause: \(pause)") }
         if let rejectedGrant { print("Pause: \(RejectedGrant(role: rejectedGrant).localizedDescription)") }
         if let scheduledFailure { print("Scheduled sync failure: \(scheduledFailure)") }
@@ -103,6 +137,7 @@ struct RelayStatus {
         print("Last successful run: \(lastRun)")
         if let historyGap = progress.historyGap {
             print("History gap detected: \(historyGap)")
+            print(GapRecovery.guidance)
         }
         print("\nCurrent queue")
         print("Pending updates: \(pending.count)")
@@ -179,7 +214,7 @@ struct RelayState {
     static func acquireLock(_ lock: Int32, wait: Bool = true) throws {
         while flock(lock, wait ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 {
             if !wait, errno == EWOULDBLOCK {
-                throw RelayFailure("Relay busy. Check \(RelayBuild.command) status and try again later.")
+                throw RelayBusy()
             }
             guard errno == EINTR else { throw RelayFailure("Could not lock relay state.") }
         }
@@ -204,6 +239,25 @@ struct RelayState {
                     ALTER TABLE pending_updates ADD COLUMN counterpart_missing INTEGER NOT NULL DEFAULT 0
                         CHECK (counterpart_missing IN (0, 1));
                     PRAGMA user_version = 2;
+                    """)
+            }
+            if try state.schemaVersion() == "2" {
+                try state.database.execute("""
+                    ALTER TABLE relay_state ADD COLUMN initial_checkpoint TEXT;
+                    PRAGMA user_version = 3;
+                    """)
+            }
+            if try state.schemaVersion() == "3" {
+                try state.database.execute("""
+                    ALTER TABLE relay_state ADD COLUMN reviewed_gap TEXT;
+                    PRAGMA user_version = 4;
+                    """)
+            }
+            if try state.schemaVersion() == "4" {
+                try state.database.execute("""
+                    ALTER TABLE pending_updates ADD COLUMN lookup_started_at TEXT;
+                    UPDATE pending_updates SET lookup_started_at = queued_at WHERE counterpart_missing = 1;
+                    PRAGMA user_version = 5;
                     """)
             }
         }
@@ -234,14 +288,23 @@ struct RelayState {
     }
 
     func pendingUpdates() throws -> [PendingUpdate] {
-        // Read-only status can inspect a v1 database before the first writable migration.
-        let missing = try schemaVersion() == "1" ? "0" : "counterpart_missing"
-        return try database.query("SELECT primary_id, unread, queued_at, \(missing) FROM pending_updates ORDER BY primary_id") { row in
+        // Read-only status can inspect older versions before the first writable migration.
+        let version = try schemaVersion()
+        let missing = version == "1" ? "0" : "counterpart_missing"
+        let started = version == "5" ? "lookup_started_at" : "queued_at"
+        return try database.query("SELECT primary_id, unread, queued_at, \(missing), \(started) FROM pending_updates ORDER BY primary_id") { row in
             guard let primaryID = row.text(0), let unread = row.text(1), let queuedAt = row.text(2) else {
                 throw RelayFailure("Relay state contains an invalid Pending update.")
             }
-            return PendingUpdate(primaryID: primaryID, isUnread: unread == "1", queuedAt: queuedAt, waitingForCopy: row.text(3) == "1")
+            return PendingUpdate(primaryID: primaryID, isUnread: unread == "1", queuedAt: queuedAt, waitingForCopy: row.text(3) == "1", lookupStartedAt: row.text(4))
         }
+    }
+
+    func beginLookup(_ update: inout PendingUpdate, at date: Date) throws {
+        guard update.lookupStartedAt == nil else { return }
+        let started = Self.timestamp(date)
+        try database.run("UPDATE pending_updates SET lookup_started_at = ? WHERE primary_id = ?", [started, update.primaryID])
+        update.lookupStartedAt = started
     }
 
     func setCounterpartMissing(_ missing: Bool, for update: PendingUpdate) throws {
@@ -273,6 +336,20 @@ struct RelayState {
             progress: progress(), pending: pendingUpdates(), activation: activation(),
             rejectedGrant: rejectedGrant(), scheduledFailure: scheduledFailure()
         )
+        if report.activation == nil, try indexingScheduled() {
+            report.indexingID = try database.query("SELECT id FROM relay_indexing") { $0.text(0) }.first ?? nil
+        }
+        if report.activation == nil, try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'indexing_progress'", decode: { _ in true }).isEmpty {
+            let scans = try database.query("SELECT role, snapshot, validated FROM indexing_progress") {
+                ($0.text(0), $0.text(1), $0.text(2) == "1")
+            }
+            report.validationPassed = !scans.isEmpty && scans.allSatisfy { $0.2 }
+            for (role, json, _) in scans {
+                if let role, let mailbox = MailboxRole(rawValue: role), let json {
+                    report.indexingProgress[mailbox] = try? JSONDecoder().decode(IndexingProgress.self, from: Data(json.utf8))
+                }
+            }
+        }
         if try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'relay_reconnect'", decode: { _ in true }).isEmpty {
             report.awaitingApproval = true
             report.reconnectEvidence = try database.query("SELECT evidence FROM relay_reconnect") { $0.text(0) }.first ?? nil
@@ -418,12 +495,16 @@ struct RelayState {
     // Keep setup and disconnect from replacing or deleting each other's credentials.
     static func withEnrollment(
         configuration: RelayConfiguration, configPath: String, roles: [MailboxRole]? = nil,
-        save: () async throws -> Void
+        setupCheckpoint: String? = nil, save: () async throws -> Void
     ) async throws {
         try await withStateLock(configuration: configuration, configPath: configPath) { existing, createState in
             let hasProgress = try existing?.hasDisconnectProgress() == true
             let interrupted = try existing?.enrollmentInterrupted() == true
-            guard roles != nil || hasProgress || interrupted else { return try await save() }
+            guard roles != nil || hasProgress || interrupted else {
+                try await save()
+                if let setupCheckpoint { try (existing ?? createState()).scheduleIndexing(at: setupCheckpoint) }
+                return
+            }
             let state = try existing ?? createState()
             let replacing = roles ?? MailboxRole.allCases
             if replacing.count == 1 {
@@ -451,6 +532,7 @@ struct RelayState {
                     DELETE FROM relay_reconnect;
                     INSERT INTO relay_reconnect VALUES (NULL);
                     """)
+                if let setupCheckpoint { try state.scheduleIndexing(at: setupCheckpoint) }
                 try state.resolveRejectedGrants(replacing)
                 if hasProgress {
                     for role in replacing { try state.recordDisconnect(role, removed: false, revoked: false) }
@@ -497,6 +579,8 @@ struct RelayState {
     func beginDisconnect() throws {
         try database.transaction {
             try prepareDisconnect()
+            try finishIndexing()
+            try database.execute("DROP TABLE IF EXISTS indexing_progress")
             if try enrollmentInterrupted() {
                 try database.execute("UPDATE relay_disconnect SET removed = 0, revoked = 0; DROP TABLE relay_enrolling")
             }
@@ -531,6 +615,71 @@ struct RelayState {
         try database.run("UPDATE relay_activation SET approval = ? WHERE singleton = 1", [fingerprint])
     }
 
+    // Inventory refreshes and diagnostic polls must never move the start of setup replay.
+    func beginInitialIndexing(at historyID: String) throws {
+        guard UInt64(historyID) != nil else { throw RelayFailure("Gmail returned an invalid Primary mailbox history ID.") }
+        guard try activation() == nil else { return }
+        try database.run("UPDATE relay_state SET initial_checkpoint = ? WHERE initial_checkpoint IS NULL", [historyID])
+    }
+
+    func scheduleIndexing(at historyID: String) throws {
+        guard try activation() == nil else { return }
+        try beginInitialIndexing(at: historyID)
+        if try !indexingScheduled() { try database.execute("DROP TABLE IF EXISTS indexing_progress") }
+        try database.execute("CREATE TABLE IF NOT EXISTS relay_indexing (id TEXT NOT NULL)")
+        try database.run("INSERT INTO relay_indexing SELECT ? WHERE NOT EXISTS (SELECT 1 FROM relay_indexing)", [UUID().uuidString])
+    }
+
+    private func indexingScheduled() throws -> Bool {
+        try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'relay_indexing'") { _ in true }.isEmpty
+    }
+
+    func recordProgress(_ progress: IndexingProgress, role: MailboxRole, id: String) throws {
+        let current = try status()
+        guard current.indexingID == id else { return }
+        var progress = progress
+        // History refresh can add or delete messages without scanning another page.
+        if progress.phase == .complete, let scan = current.indexingProgress[role], scan.phase == .refresh {
+            progress.rate = scan.rate
+        }
+        try database.execute("""
+            CREATE TABLE IF NOT EXISTS indexing_progress (
+                role TEXT PRIMARY KEY, snapshot TEXT NOT NULL, validated INTEGER NOT NULL DEFAULT 0
+            )
+            """)
+        let json = try JSONEncoder().encode(progress)
+        try database.run("INSERT OR REPLACE INTO indexing_progress(role, snapshot) VALUES (?, ?)", [role.rawValue, String(decoding: json, as: UTF8.self)])
+    }
+
+    // This flag is only for status. Activation still verifies the supplied evidence.
+    func recordValidationForStatus(passed: Bool) throws {
+        if try !status().indexingProgress.isEmpty {
+            try database.run("UPDATE indexing_progress SET validated = ?", [passed ? "1" : "0"])
+        }
+    }
+
+    func claimIndexingNotice(_ event: String) throws -> Bool {
+        try database.execute("CREATE TABLE IF NOT EXISTS indexing_notices (event TEXT PRIMARY KEY)")
+        return try !database.query("INSERT OR IGNORE INTO indexing_notices VALUES (?) RETURNING event", [event]) { _ in true }.isEmpty
+    }
+
+    // Successful authentication resolves access failures, but a scan may still be blocked.
+    func clearVerificationNotices() throws {
+        guard try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'indexing_notices'", decode: { _ in true }).isEmpty else { return }
+        try database.run("DELETE FROM indexing_notices WHERE event LIKE ?", [IndexingStage.verify.event("%")])
+    }
+
+    func finishIndexing() throws {
+        try database.execute("DROP TABLE IF EXISTS relay_indexing; DROP TABLE IF EXISTS indexing_notices")
+    }
+
+    func initialCheckpoint() throws -> String {
+        guard let checkpoint = try database.query("SELECT initial_checkpoint FROM relay_state", decode: { $0.text(0) }).first ?? nil else {
+            throw RelayFailure("Missing initial checkpoint. Repeat mailbox validation before activation.")
+        }
+        return checkpoint
+    }
+
     func activate(from fresh: FreshCheckpoint, approval: String) throws {
         try database.transaction {
             guard try activation() == nil else { throw RelayFailure("Sync is already active. Renew approval instead.") }
@@ -555,6 +704,22 @@ struct RelayState {
         }
     }
 
+    func recordRecoveryPreview(_ progress: RelayProgress) throws {
+        try database.run("""
+            UPDATE relay_state SET reviewed_gap = history_gap
+            WHERE history_gap = ? AND checkpoint = ?
+            """, [progress.historyGap, progress.checkpoint])
+    }
+
+    func requireInitialRecoveryPreview() throws {
+        guard try activation() == nil else { return }
+        if try !database.query("""
+            SELECT 1 FROM relay_state WHERE initial_checkpoint IS NOT NULL AND reviewed_gap IS NOT history_gap
+            """, decode: { _ in true }).isEmpty {
+            throw RelayFailure("Run recovery-report to review this History gap before approving a fresh checkpoint.")
+        }
+    }
+
     func recover(from fresh: FreshCheckpoint, gap: String, expiredCheckpoint: String) throws -> Int {
         try database.transaction {
             let retirementTime = Self.timestamp()
@@ -562,6 +727,9 @@ struct RelayState {
                 gap: gap, expiredCheckpoint: expiredCheckpoint, freshCheckpoint: fresh.historyID, at: retirementTime
             )
             try installFreshCheckpoint(fresh, at: retirementTime)
+            if try activation() == nil {
+                try database.run("UPDATE relay_state SET initial_checkpoint = ?", [fresh.historyID])
+            }
             return count
         }
     }
@@ -596,7 +764,7 @@ struct RelayState {
     private func installFreshCheckpoint(_ fresh: FreshCheckpoint, at timestamp: String?) throws {
         try primaryIndex.replace(with: fresh.inventory)
         try recordIntake(checkpoint: fresh.historyID, successfulAt: timestamp)
-        try database.execute("UPDATE relay_state SET history_gap = NULL WHERE singleton = 1")
+        try database.execute("UPDATE relay_state SET history_gap = NULL, reviewed_gap = NULL WHERE singleton = 1")
     }
 
     func commit(
@@ -621,7 +789,7 @@ struct RelayState {
                         try database.run("""
                             INSERT INTO pending_updates (primary_id, unread, queued_at) VALUES (?, ?, ?)
                             ON CONFLICT (primary_id) DO UPDATE SET unread = excluded.unread, queued_at = excluded.queued_at,
-                                counterpart_missing = 0
+                                counterpart_missing = 0, lookup_started_at = NULL
                             """, [id, isUnread ? "1" : "0", timestamp])
                 }
             }
@@ -629,10 +797,10 @@ struct RelayState {
         }
     }
 
-    func latchHistoryGap() throws {
+    func latchHistoryGap(expiredCheckpoint: String? = nil) throws {
         try database.run(
-            "UPDATE relay_state SET history_gap = COALESCE(history_gap, ?) WHERE singleton = 1",
-            [Self.timestamp()]
+            "UPDATE relay_state SET history_gap = COALESCE(history_gap, ?), checkpoint = COALESCE(?, checkpoint) WHERE singleton = 1",
+            [Self.timestamp(), expiredCheckpoint]
         )
     }
 
@@ -724,7 +892,7 @@ struct RelayState {
     }
 
     private func checkBinding(_ binding: StateBinding) throws {
-        guard try ["1", "2"].contains(schemaVersion()) else {
+        guard try ["1", "2", "3", "4", "5"].contains(schemaVersion()) else {
             throw RelayFailure("Unsupported relay SQLite schema version.")
         }
         let matching = try database.query("""

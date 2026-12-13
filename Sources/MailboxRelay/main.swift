@@ -129,6 +129,7 @@ do {
             if arguments == ["setup"] {
                 try SetupWizard.prepareInstallation(installation)
                 try await OAuthEnrollment.runFixture(configuration: RelayConfiguration.load(from: installedPath), configPath: installedPath)
+                installation.requestInitialIndexing()
                 exit(0)
             }
         }
@@ -200,7 +201,7 @@ do {
             try await LiveDeployment.verify(configuration: configuration, configPath: path)
 
         case .validationCheckpoint:
-            try await AuthValidation.printCheckpoint(configuration: configuration)
+            try await AuthValidation.printCheckpoint(configuration: configuration, configPath: path)
 
         case .carryInventory:
             try await InventoryCache.carry(configuration: configuration, configPath: path, evidencePath: arguments[1])
@@ -212,7 +213,9 @@ do {
             )
 
         case .validateMailboxes:
-            try await MailboxValidation.run(configuration: configuration, configPath: path, planPath: arguments[1])
+            try await GmailReadPacer.$indexing.withValue(true) {
+                try await MailboxValidation.run(configuration: configuration, configPath: path, planPath: arguments[1])
+            }
 
         case .apply:
             try await FixtureApply.run(configuration: configuration, configPath: path)

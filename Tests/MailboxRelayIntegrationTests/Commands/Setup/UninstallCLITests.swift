@@ -34,6 +34,7 @@ extension CLIIntegrationTests {
             }
             let installation = try Installation(origin: server.baseURL)
             for name in ["relay.json.sqlite3", "relay.json.sqlite3-wal", "sync-approval.json", "recovery-approval.json",
+                         "gmail-pacing", "gmail-pacing.lock", "gmail-pacing.primary", "gmail-pacing.secondary",
                          "relay.json.sqlite3.primary.inventory", "relay.json.sqlite3.primary.inventory.lock",
                          "relay.json.sqlite3.secondary.inventory", "relay.json.sqlite3.secondary.inventory-journal",
                          "validation-plan.json", "validation.err", "validation.jsonl", "notes"] {

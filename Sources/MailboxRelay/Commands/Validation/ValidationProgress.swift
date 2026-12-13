@@ -3,7 +3,7 @@
 import Foundation
 
 // Both counts are cumulative. Indexed includes messages restored from the cache.
-typealias InventoryProgress = @Sendable (_ indexed: Int, _ reused: Int) async -> Void
+typealias InventoryProgress = @Sendable (_ indexed: Int, _ reused: Int, _ phase: IndexingProgress.Phase) async -> Void
 
 actor ValidationProgress {
     private let role: MailboxRole
@@ -23,7 +23,7 @@ actor ValidationProgress {
         do {
             // The scoped child stops on success, error or cancellation, even during backoff.
             async let _: Void = heartbeat(interval: interval)
-            messages = try await client.mailboxInventory { indexed, reused in
+            messages = try await client.mailboxInventory { indexed, reused, _ in
                 await self.update(indexed: indexed, reused: reused)
             }
         }
@@ -36,13 +36,18 @@ actor ValidationProgress {
         _ client: GmailClient, original: GmailProfile, scan: [GmailMessageMetadata], interval: Duration
     ) async throws -> [GmailMessageMetadata] {
         reportRefresh()
+        var metrics = IndexingMetrics(phase: "finalRefresh")
+        var client = client
+        client.indexingAttempts = metrics.attempts
+        defer { metrics.write(to: client.inventoryCache?.log, role: role) }
         async let _: Void = heartbeat(interval: interval, refreshing: true)
         let current: GmailProfile = try await client.get("profile")
         guard current.emailAddress.caseInsensitiveCompare(original.emailAddress) == .orderedSame else {
             throw RelayFailure("Mailbox changed during validation.")
         }
-        if current.historyId == original.historyId { return scan }
-        return try await client.mailboxInventory()
+        let messages = current.historyId == original.historyId ? scan : try await client.mailboxInventory()
+        metrics.completed = true
+        return messages
     }
 
     func complete(count: Int) {

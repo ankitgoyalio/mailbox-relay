@@ -83,7 +83,10 @@ struct MailboxValidation {
         do {
             return try await primary.primaryHistory(after: plan.startHistoryId)
         } catch is GmailHistoryExpired {
-            throw RelayFailure("Validation history expired. Capture a new validation checkpoint and repeat the known actions.")
+            throw ExpiredHistorySource(
+                role: .primary, checkpoint: plan.startHistoryId,
+                errorDescription: "Validation history expired. Capture a new validation checkpoint and repeat the known actions."
+            )
         }
     }
 
@@ -135,8 +138,11 @@ struct MailboxValidation {
         let plan = try Plan.load(from: planPath)
         let reconnectEvidence = try RelayState.readStatus(configuration: configuration, configPath: configPath).reconnectEvidence
         let mailboxes = try await GmailAccess.verify(configuration: configuration, inventoryConfigPath: configPath)
-        // Bound the history read before inventorying. Never use the persisted poll checkpoint or queue.
-        let batch = try await validationHistory(mailboxes.primary, plan: plan)
+        try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
+            try state.beginInitialIndexing(at: mailboxes.primaryProfile.historyId)
+            try state.recordValidationForStatus(passed: false)
+        }
+        let batch: PrimaryHistoryBatch
 
         // Take one exact-header inventory per mailbox, including Spam and Trash.
         // Reuse the Secondary snapshot for the samples and the mismatch preview.
@@ -144,13 +150,25 @@ struct MailboxValidation {
         let interval: Duration = configuration.fixture == nil ? .seconds(30) : .seconds(1)
         let profiles = [mailboxes.primaryProfile, mailboxes.secondaryProfile]
         let progress = clients.indices.map { ValidationProgress(role: clients[$0].role, total: profiles[$0].messagesTotal) }
-        let scans = try await mapGmailReads(Array(clients.indices)) { i in
-            try await progress[i].scan(clients[i], interval: interval)
-        }
-        try Task.checkCancellation()
-        // One scan can finish hours before its peer. Recheck both before reporting completion.
-        let inventories = try await mapGmailReads(Array(clients.indices)) { i in
-            try await progress[i].refresh(clients[i], original: profiles[i], scan: scans[i], interval: interval)
+        let inventories: [[GmailMessageMetadata]]
+        do {
+            batch = try await validationHistory(mailboxes.primary, plan: plan)
+            let scans = try await mapGmailReads(Array(clients.indices)) { i in
+                try await progress[i].scan(clients[i], interval: interval)
+            }
+            try Task.checkCancellation()
+            // One scan can finish hours before its peer. Recheck both before reporting completion.
+            inventories = try await mapGmailReads(Array(clients.indices)) { i in
+                try await progress[i].refresh(clients[i], original: profiles[i], scan: scans[i], interval: interval)
+            }
+        } catch let expired as ExpiredHistorySource where expired.role == .primary {
+            try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
+                guard try state.activation() == nil, try state.progress().historyGap == nil else { throw expired }
+                let initial = try state.initialCheckpoint()
+                try await expired.confirmSetupExpiry(initial, primary: mailboxes.primary)
+                try state.latchHistoryGap(expiredCheckpoint: initial)
+            }
+            throw RelayFailure(GapRecovery.guidance)
         }
         for i in clients.indices {
             await progress[i].complete(count: inventories[i].count)
@@ -192,6 +210,9 @@ struct MailboxValidation {
             passed: passed
         ))
         guard passed else { throw RelayFailure("Mailbox validation did not pass. Review the reported results before activation.") }
+        try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, _ in
+            try state?.recordValidationForStatus(passed: true)
+        }
     }
 
     private static func check(
