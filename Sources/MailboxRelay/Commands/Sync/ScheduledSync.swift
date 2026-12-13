@@ -52,6 +52,7 @@ enum ScheduledSync {
                         try state.latchHistoryGap(expiredCheckpoint: checkpoint)
                         throw RelayFailure("History gap. Review recovery-report and approve recovery before activating sync.")
                     }
+                    _ = try await mailboxes.secondary.mailboxInventory()
                     let fresh = try await FreshCheckpoint(historyID: checkpoint, inventory: mailboxes.primary.mailboxInventory())
                     try liveApproval?.requireUnchanged()
                     try state.activate(from: fresh, approval: fingerprint)
