@@ -11,7 +11,7 @@ struct IndexingProgress: Codable {
     let indexed: Int
     let reused: Int
     let total: Int?
-    let rate: Double
+    var rate: Double
 
     init(phase: Phase, indexed: Int, reused: Int, total: Int?, elapsed: Duration) {
         self.phase = phase
@@ -19,7 +19,7 @@ struct IndexingProgress: Codable {
         self.reused = reused
         self.total = total.flatMap { $0 >= 0 ? $0 : nil }
         let seconds = elapsed / .seconds(1)
-        rate = seconds > 0 ? Double(indexed - reused) / seconds : 0
+        rate = seconds > 0 ? Double(max(0, indexed - reused)) / seconds : 0
     }
 
     func report(for role: MailboxRole) -> String {

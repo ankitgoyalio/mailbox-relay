@@ -607,7 +607,13 @@ struct RelayState {
     }
 
     func recordProgress(_ progress: IndexingProgress, role: MailboxRole, id: String) throws {
-        guard try status().indexingID == id else { return }
+        let current = try status()
+        guard current.indexingID == id else { return }
+        var progress = progress
+        // History refresh can add or delete messages without scanning another page.
+        if progress.phase == .complete, let scan = current.indexingProgress[role], scan.phase == .refresh {
+            progress.rate = scan.rate
+        }
         try database.execute("""
             CREATE TABLE IF NOT EXISTS indexing_progress (
                 role TEXT PRIMARY KEY, snapshot TEXT NOT NULL, validated INTEGER NOT NULL DEFAULT 0

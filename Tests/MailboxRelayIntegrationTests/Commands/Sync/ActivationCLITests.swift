@@ -106,9 +106,13 @@ extension CLIIntegrationTests {
             #expect(status.contains("Secondary: complete, 6 indexed, 0 reused, estimated total unknown"))
             resume.signal()
             try #require(refreshing.wait(3))
-            try #expect(relay.success("status").contains("Primary: final refresh, 5 indexed"))
+            let refresh = try relay.success("status")
+            let line = try #require(refresh.split(separator: "\n").first { $0.hasPrefix("Primary: final refresh, 5 indexed") })
             finish.signal()
             _ = try worker.wait().successful()
+            // Time waiting for history must not change the measured scan throughput.
+            let completed = line.replacingOccurrences(of: "final refresh", with: "complete")
+            try #expect(relay.success("status").contains(completed))
         }
 
         @Test
