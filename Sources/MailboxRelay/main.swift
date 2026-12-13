@@ -2,7 +2,6 @@
 
 import Foundation
 
-let clientArguments = DesktopOAuthClient.configured == nil ? " PRIMARY_CLIENT_JSON SECONDARY_CLIENT_JSON" : ""
 let usage = """
     Environment: \(RelayBuild.environment)
     Usage: \(RelayBuild.command) setup
@@ -11,7 +10,7 @@ let usage = """
            \(RelayBuild.command) reconnect [primary|secondary]
            \(RelayBuild.command) disconnect
            \(RelayBuild.command) uninstall
-           \(RelayBuild.command) enroll-login\(clientArguments) [--callback-port PORT]
+           \(RelayBuild.command) enroll-login [--callback-port PORT]
            \(RelayBuild.command) --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
            \(RelayBuild.command) --config PATH validate-mailboxes PLAN
            \(RelayBuild.command) --config PATH diagnose-transitions PLAN [--previous-auth PREVIOUS_AUTH]
@@ -93,7 +92,7 @@ do {
         exit(0)
     }
     if arguments.first == "reconnect", !arguments.contains("--config") {
-        try await OAuthEnrollment.runAtLogin(paths: nil, callbackPort: 0, roles: reconnectRoles(arguments))
+        try await OAuthEnrollment.runAtLogin(callbackPort: 0, roles: reconnectRoles(arguments))
         exit(0)
     }
     if arguments == ["uninstall"] {
@@ -142,14 +141,6 @@ do {
     }
     if arguments.first == "enroll-login" {
         arguments.removeFirst()
-        let paths: (String, String)?
-        if DesktopOAuthClient.configured == nil {
-            guard arguments.count >= 2 else { throw RelayFailure(usage) }
-            paths = (arguments[0], arguments[1])
-            arguments.removeFirst(2)
-        } else {
-            paths = nil
-        }
         let port: UInt16
         switch arguments.count {
             case 0: port = 0
@@ -160,7 +151,7 @@ do {
 
             default: throw RelayFailure(usage)
         }
-        try await OAuthEnrollment.runAtLogin(paths: paths, callbackPort: port)
+        try await OAuthEnrollment.runAtLogin(callbackPort: port)
         exit(0)
     }
 

@@ -7,6 +7,19 @@ import Testing
 
 extension CLIIntegrationTests {
     struct EnrollmentCLITests {
+        @Test(arguments: ["", "Primary@example.test\n"])
+        func setupRequiresTwoDistinctAddressesBeforeConsent(secondary: String) throws {
+            let root = try ScratchDirectory()
+            let google = try FakeGmail(consent)
+            try Data().write(to: root.file("brew"))
+            let environment = ["MBRELAY_FIXTURE_ROOT": root.url.resolvingSymlinksInPath().path, "MBRELAY_FIXTURE_URL": google.baseURL]
+            let result = try RelayProcess(["setup"], input: "primary@example.test\n" + secondary, environment: environment).wait()
+
+            #expect(result.status != 0)
+            #expect(result.stderr.contains(secondary.isEmpty ? "stopped before completion" : "distinct"))
+            #expect(google.requests.isEmpty)
+        }
+
         @Test
         func freshHomebrewSetupRegistersBeforeConsentAndSupportsInstalledCommands() throws {
             let root = try ScratchDirectory()

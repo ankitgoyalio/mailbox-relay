@@ -41,39 +41,25 @@ Use `mbrelay status` or `mbrelay-dev status` to check the selected installation.
 The system browser opens first for the Primary mailbox and then for the
 Secondary mailbox. Both use the same Desktop client. Cancel either consent
 to stop before saving. After enrollment, continue with live validation and
-explicit approval below. The manual client instructions apply only to
-unconfigured source builds. For the validation commands, set `relay` to
+explicit approval below. For the validation commands, set `relay` to
 the command in the table, `relay_dir` to the matching directory under
 `$HOME/Library/Application Support`, and `config` to `$relay_dir/relay.json`.
 
-## Prepare the Mac
+## Build and install locally
 
-Run `swift run mbrelay setup` from the checkout. Enter the two mailbox
-addresses, download a Desktop client JSON for each, and enable the Gmail API
-in both projects. Press Enter at step 3 for Homebrew instructions.
-
-Open each Personal mode link while signed in to the corresponding mailbox.
-Create or select a separate Personal mode project for each account. Only the Google Account that created the Personal
-app can authorize it. Personal mode grants avoid the seven-day Testing
-expiry. Workspace administrator restrictions can still apply. Use a new
-Personal project if your existing project is already Internal or External
-and you want to move to Personal mode. [Google Auth Platform Personal mode](https://support.google.com/cloud/answer/15544987)
-
-Keep both downloads private and outside the repository. Build the relay, Keychain helper and notification app
-from the checkout. These examples select development.
+Contributors can [supply their own Desktop client](oauth-projects.md#build-a-configured-relay-on-macos)
+for both roles. Keep the download private and outside the checkout. Build
+the relay, Keychain helper and notification app together for development.
 
 ```fish
-swift build -c release --product mbrelay
-swiftc -O -I Sources/CLoginKeychain -o .build/release/mbrelay-keychain Deployment/KeychainTool.swift Sources/MailboxRelay/Shared/Deployment/LoginKeychain.swift
-python3 Deployment/notifications.py development .build/release
+python3 Deployment/build.py development /private/path/development.json .build/configured-dev --with-helper
 ```
 
-For production, add `-Xswiftc -DMBRELAY_PRODUCTION` to `swift build` and
-`-DMBRELAY_PRODUCTION` to `swiftc`, and pass `production` to the notification build. Keep the two sets of binaries separate.
+For production, select `production`, its own client and a separate output directory.
 Sign all three components with the same stable certificate. Use the relay identifier
 in the table and append `.keychain` for its helper and `.notifications` for
 the app. Sign the whole app bundle. Verify the installation with
-`.build/release/mbrelay --verify-installation` before installation.
+`.build/configured-dev/mbrelay --verify-installation` before installation.
 Place the signed `mbrelay`, `mbrelay-keychain` and `Mailbox Relay.app` in
 one directory. Make a private copy of [the example configuration](../Deployment/relay.example.json)
 and set both mailbox addresses, or reuse a configuration for that pair.
@@ -98,15 +84,17 @@ Keep the SQLite database and lock file in place during upgrades.
 ## Enroll separate OAuth grants
 
 ```fish
-$relay enroll-login /path/to/primary.json /path/to/secondary.json
+$relay setup
 $relay --config "$config" verify-auth
 ```
 
-For manual enrollment, authorize each mailbox with its own Desktop client. The Primary grant requires
-`gmail.metadata` and the Secondary grant requires `gmail.modify`. For SSH,
-forward the same loopback port on both machines, supply `--callback-port PORT`
-and open the consent URLs in the client browser. Enrollment verifies existing
-grants when both are already present.
+The Primary grant requires `gmail.metadata` and the Secondary grant requires
+`gmail.modify`. Enrollment verifies existing grants when both are present.
+
+For SSH on an already configured installation, forward the same loopback
+port on both machines. In place of `$relay setup`, run
+`$relay enroll-login --callback-port PORT` and open the consent URLs in
+the client browser.
 
 ## Local diagnostics and sharing
 
@@ -441,3 +429,25 @@ files and the other environment should be unchanged. Repeat offline on a
 fresh disposable installation. For each unconfirmed mailbox, review
 [Google Account Connections](https://myaccount.google.com/connections)
 and remove access there. Local deletion cannot confirm remote revocation.
+
+## Private development validation on 2026-12-13 UTC
+
+A local signed Homebrew development installation passed both browser
+consents with one Desktop client. Both profiles matched. Primary granted
+only `gmail.metadata` and Secondary only `gmail.modify`. After relaunch,
+the LaunchAgent refreshed both grants from the login Keychain without prompting.
+
+Live validation found unique Message pairs for A and B. C had one Primary
+and two Secondary matches, so validation verified the ambiguous skip.
+Preview found zero mismatches. The operator explicitly approved temporary
+development grants and confirmed digest isolation after reviewing the live
+evidence. Activation established a fresh Checkpoint for future changes.
+
+With the old service stopped, the operator marked A read in Primary and
+ran the installed `mbrelay-dev sync now`, then marked A unread and ran it
+again. Secondary followed each change. B and C stayed unchanged. Both
+runs had zero pending, skipped or unmatched updates.
+
+The additional changes exceeded the original plan's two transitions.
+Later diagnostic reruns of that validator returned nonzero as expected.
+Production grant durability remains unverified. No release was promoted.

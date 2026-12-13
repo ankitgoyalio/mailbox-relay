@@ -92,7 +92,7 @@ class Candidate(unittest.TestCase):
         subprocess.run([*build, "--product", "mbrelay"], cwd=DEPLOYMENT.parent, check=True, capture_output=True)
         relay = Path(subprocess.check_output([*build, "--show-bin-path"], cwd=DEPLOYMENT.parent,
                                              text=True).strip()) / "mbrelay"
-        self.assertIn("CLIENT_JSON", subprocess.check_output([relay, "--help"], text=True))
+        self.assertNotIn("CLIENT_JSON", subprocess.check_output([relay, "--help"], text=True))
         result = subprocess.run(["bash", DEPLOYMENT / "smoke-cli.sh", "development", relay])
         self.assertNotEqual(result.returncode, 0)
         config = self.root / "relay.json"

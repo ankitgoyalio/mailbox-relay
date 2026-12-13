@@ -110,7 +110,8 @@ For an official build, materialize only the selected input in a private
 temporary file and delete it after the build. Never pass JSON on the command
 line. Use the matching helper build and [signing steps](deployment-validation.md).
 Configured installations use `setup` without client paths for both roles.
-Plain SwiftPM builds retain the manual flow during private validation.
+Use `--with-helper` for a [local installation](deployment-validation.md#build-and-install-locally).
+Plain SwiftPM builds have no Desktop client and cannot enroll live accounts.
 
 ## Redacted evidence
 

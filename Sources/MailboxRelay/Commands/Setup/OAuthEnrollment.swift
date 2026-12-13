@@ -22,18 +22,6 @@ struct DesktopOAuthClient: Decodable {
     private enum CodingKeys: String, CodingKey {
         case projectID = "project_id", clientID = "client_id", clientSecret = "client_secret"
     }
-
-    static func load(path: String, role: MailboxRole) throws -> Self {
-        let expanded = (path as NSString).expandingTildeInPath
-        guard !expanded.isEmpty,
-              let data = try? Data(contentsOf: URL(fileURLWithPath: expanded)),
-              let client = (try? JSONDecoder().decode(Download.self, from: data))?.installed,
-              client.projectID.wholeMatch(of: /[a-z][a-z0-9-]{4,28}[a-z0-9]/) != nil,
-              !client.clientID.isEmpty, !client.clientSecret.isEmpty else {
-            throw RelayFailure("Enter the path to the downloaded Google Desktop client JSON for the \(role.name).")
-        }
-        return client
-    }
 }
 
 enum OAuthEnrollment {
@@ -51,11 +39,12 @@ enum OAuthEnrollment {
         let refreshToken: String
     }
 
-    static func runAtLogin(paths: (String, String)?, callbackPort: UInt16, roles: [MailboxRole]? = nil, setup: Bool = false) async throws {
-        if roles != nil, DesktopOAuthClient.configured == nil {
-            throw RelayFailure("Reconnect requires a build configured with a Desktop client.")
-        }
+    static func runAtLogin(callbackPort: UInt16, roles: [MailboxRole]? = nil, setup: Bool = false) async throws {
         print(grantNotice)
+        guard let client = DesktopOAuthClient.configured else {
+            throw RelayFailure("Install a configured Homebrew build. Contributors can supply one Desktop client for both mailboxes using Deployment/build.py.")
+        }
+        if setup { print("This build includes one Desktop client for both mailboxes.") }
         let requirement = RelayFailure("Run login enrollment in an interactive terminal for the installed Homebrew relay.")
         guard isatty(STDIN_FILENO) == 1, isatty(STDOUT_FILENO) == 1 else {
             throw requirement
@@ -74,21 +63,8 @@ enum OAuthEnrollment {
             print("Both login Keychain grants verified.")
             return
         }
-        let primary: DesktopOAuthClient
-        let secondary: DesktopOAuthClient
-        if let client = DesktopOAuthClient.configured {
-            primary = client
-            secondary = client
-        } else {
-            guard let paths else { throw RelayFailure("Missing Desktop clients.") }
-            primary = try DesktopOAuthClient.load(path: paths.0, role: .primary)
-            secondary = try DesktopOAuthClient.load(path: paths.1, role: .secondary)
-            guard primary.projectID != secondary.projectID, primary.clientID != secondary.clientID else {
-                throw RelayFailure("Choose a separate Personal mode Desktop client JSON for each mailbox.")
-            }
-        }
         let grants = try await collectGrants(
-            primary, secondary, configuration: configuration, callbackPort: callbackPort, roles: roles ?? MailboxRole.allCases
+            client, configuration: configuration, callbackPort: callbackPort, roles: roles ?? MailboxRole.allCases
         )
         let helper = relay.deletingLastPathComponent().appendingPathComponent(RelayBuild.helperName)
         try await RelayState.withEnrollment(configuration: configuration, configPath: path, roles: roles) {
@@ -127,7 +103,7 @@ enum OAuthEnrollment {
         print(grantNotice)
         if roles != nil { _ = try RelayState.readStatus(configuration: configuration, configPath: configPath) }
         let client = DesktopOAuthClient(projectID: "fixture", clientID: "fixture-client", clientSecret: "fixture-secret")
-        let grants = try await collectGrants(client, client, configuration: configuration, callbackPort: 0, roles: roles ?? MailboxRole.allCases)
+        let grants = try await collectGrants(client, configuration: configuration, callbackPort: 0, roles: roles ?? MailboxRole.allCases)
         let session = GmailAccess.makeSession()
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: fixture.baseURL.appendingPathComponent("enroll-login-pair"))
@@ -145,7 +121,7 @@ enum OAuthEnrollment {
     #endif
 
     private static func collectGrants(
-        _ primary: DesktopOAuthClient, _ secondary: DesktopOAuthClient,
+        _ client: DesktopOAuthClient,
         configuration: RelayConfiguration, callbackPort: UInt16, roles: [MailboxRole] = MailboxRole.allCases
     ) async throws -> [String: Credential] {
         if roles.contains(.primary) {
@@ -161,7 +137,7 @@ enum OAuthEnrollment {
             var grants: [String: Credential] = [:]
             for role in roles {
                 grants[role.rawValue] = try await authorize(
-                    role == .primary ? primary : secondary, role: role,
+                    client, role: role,
                     email: role == .primary ? configuration.primaryEmail : configuration.secondaryEmail,
                     session: session, callbackPort: callbackPort, fixture: configuration.fixture
                 )
@@ -264,8 +240,8 @@ enum OAuthEnrollment {
             #else
             throw RelayFailure("Fixture consent is unavailable.")
             #endif
-        } else if callbackPort != 0 || DesktopOAuthClient.configured == nil {
-            // Preserve manual enrollment and explicit SSH port forwarding.
+        } else if callbackPort != 0 {
+            // Print the consent URL for explicit SSH port forwarding.
             print("    \(url.absoluteString)")
             fflush(nil)
         } else {

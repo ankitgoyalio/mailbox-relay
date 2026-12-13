@@ -16,15 +16,11 @@ To request an immediate run, use `mbrelay sync now` or `mbrelay-dev sync now`.
 The LaunchAgent runs in the background. Check the last successful run with
 `mbrelay status` or `mbrelay-dev status`.
 
-For an unconfigured source build, start the Google Cloud setup guide from the checkout.
-
-```sh
-swift run mbrelay setup
-```
-
-Use a separate Personal mode project for each mailbox. Follow the
-[Homebrew deployment guide](docs/deployment-validation.md) to install the
-signed binaries, enroll both grants, validate pairing, and approve sync.
+Contributors can [build with their own Desktop OAuth client](docs/oauth-projects.md#build-a-configured-relay-on-macos).
+Supply one client per environment at build time. Plain SwiftPM builds support
+fixture tests and cannot enroll live accounts. Follow the
+[Homebrew deployment guide](docs/deployment-validation.md#build-and-install-locally)
+to sign and install a configured build.
 [Renewing approval](docs/deployment-validation.md#renew-approval) preserves
 your checkpoint and pending work.
 
