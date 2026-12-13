@@ -56,12 +56,26 @@ struct MailboxValidation {
         let passed: Bool
 
         var checksPassed: Bool {
-            schemaVersion == 2 && passed && !forwardedExampleChangedMembership
-                && forwardedTransitions == ["read", "unread"]
-                && Set(samples.keys) == Set(DeliveryPath.allCases.map(\.rawValue))
-                && samples.values.allSatisfy {
-                    $0.paired && $0.outcome == "paired" && $0.primaryMatches == 1 && $0.secondaryMatches == 1
+            schemaVersion == 2 && passed && Self.validates(
+                samples: samples, transitions: forwardedTransitions,
+                changedMembership: forwardedExampleChangedMembership, preview: preview
+            )
+        }
+
+        static func validates(
+            samples: [String: Match], transitions: [String], changedMembership: Bool, preview: PreviewReport.Summary
+        ) -> Bool {
+            guard !changedMembership, transitions == ["read", "unread"],
+                  samples.count == DeliveryPath.allCases.count else { return false }
+            return DeliveryPath.allCases.allSatisfy { path in
+                guard let match = samples[path.rawValue], match.primaryMatches == 1 else { return false }
+                if match.paired {
+                    return match.outcome == "paired" && match.secondaryMatches == 1
                 }
+                return path == .directWithFilter && match.outcome == "skippedAmbiguousSecondary"
+                    && match.secondaryMatches > 1
+                    && preview.pairingExceptions[PairingException.ambiguousSecondary.rawValue, default: 0] > 0
+            }
         }
     }
 
@@ -153,7 +167,7 @@ struct MailboxValidation {
         var forwarded: String?
         for (path, sample) in plan.samples {
             let (match, primaryID) = try await check(
-                sample, inventoryByID: inventoryByID, index: index, secondaryByIdentity: secondaryByIdentity
+                sample, path: path, inventoryByID: inventoryByID, index: index, secondaryByIdentity: secondaryByIdentity
             )
             matches[path] = match
             if path == DeliveryPath.forwarded.rawValue { forwarded = primaryID }
@@ -161,8 +175,8 @@ struct MailboxValidation {
         let (changedMembership, transitions) = forwardedChanges(batch, forwarded: forwarded)
         let preview = try await PreviewReport.build(inventory: inventory, index: index) { identity in
             secondaryByIdentity[identity.value] ?? []
-        }
-        let passed = matches.values.allSatisfy(\.paired) && !changedMembership && transitions == ["read", "unread"]
+        }.summary
+        let passed = Report.validates(samples: matches, transitions: transitions, changedMembership: changedMembership, preview: preview)
         try printEvidence(Report(
             schemaVersion: 2,
             environment: configuration.fixture == nil ? "live" : "fixture",
@@ -174,7 +188,7 @@ struct MailboxValidation {
             samples: matches,
             forwardedTransitions: transitions,
             forwardedExampleChangedMembership: changedMembership,
-            preview: preview.summary,
+            preview: preview,
             passed: passed
         ))
         guard passed else { throw RelayFailure("Mailbox validation did not pass. Review the reported results before activation.") }
@@ -182,6 +196,7 @@ struct MailboxValidation {
 
     private static func check(
         _ sample: Sample,
+        path: String,
         inventoryByID: [String: GmailMessageMetadata],
         index: PrimaryIdentityIndex,
         secondaryByIdentity: [String: [GmailMessageMetadata]]
@@ -195,7 +210,7 @@ struct MailboxValidation {
         let secondaryMatches = secondaryByIdentity[identity.value] ?? []
         let primary = primaryMatches.first.flatMap { inventoryByID[$0] }
         let outcome: String
-        if primaryMatches.count > 1 || secondaryMatches.count > 1 {
+        if primaryMatches.count > 1 {
             outcome = "ambiguous"
         } else if let primary {
             switch try await MessagePairing.resolve(
@@ -207,6 +222,9 @@ struct MailboxValidation {
                     outcome = "noExactSecondaryMatch"
 
                 case .skipped(.excludedPrimary), .skipped(.excludedSecondary): outcome = "excludedForSpamOrTrash"
+
+                case .skipped(.ambiguousSecondary) where path == DeliveryPath.directWithFilter.rawValue:
+                    outcome = "skippedAmbiguousSecondary"
 
                 case .skipped(.ambiguousPrimary), .skipped(.ambiguousSecondary): outcome = "ambiguous"
 

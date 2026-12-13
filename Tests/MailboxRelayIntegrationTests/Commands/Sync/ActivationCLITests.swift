@@ -1392,6 +1392,99 @@ extension CLIIntegrationTests {
             #expect(!(FileManager.default.fileExists(atPath: config.state.path)))
         }
 
+        @Test(arguments: ["SPAM", "TRASH", "duplicate", "missing"])
+        func secondaryDuplicatesCannotValidateAnIneligibleDirectWithFilterPrimary(fault: String) throws {
+            let mailbox = ActivationMailbox()
+            let identity = "<directWithFilter@example.test>"
+            mailbox.secondary["duplicate"] = message("duplicate", identity)
+            mailbox.secondaryPages = [mailbox.secondary.keys.sorted()]
+            switch fault {
+                case "duplicate": mailbox.primary["extra"] = message("extra", identity)
+
+                case "missing": mailbox.primary["p-directWithFilter"] = nil
+
+                default: mailbox.primary["p-directWithFilter"]?.labels = [fault]
+            }
+            mailbox.primaryPages = [mailbox.primary.keys.sorted()]
+            let server = try FakeGmail(mailbox.response(to:))
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
+            let result = try relay.run("validate-mailboxes", plan.path)
+            let report = try ValidationReport.decode(result.stdout)
+            #expect(result.status != 0)
+            #expect(!report.passed)
+            let sample = try #require(report.samples["directWithFilter"])
+            #expect(sample.secondaryMatches == 2)
+            #expect(sample.outcome != "skippedAmbiguousSecondary")
+        }
+
+        @Test
+        func verifiedDirectWithFilterSkipAllowsApprovalButNeverWritesToDuplicates() throws {
+            let mailbox = ActivationMailbox()
+            mailbox.secondary["duplicate"] = message("duplicate", "<directWithFilter@example.test>")
+            mailbox.secondaryPages = [mailbox.secondary.keys.sorted()]
+            mailbox.searches["directWithFilter@example.test"] = [["s-directWithFilter", "duplicate"]]
+            let server = try FakeGmail(mailbox.response(to:))
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let evidence = try mailboxEvidence(relay)
+            let report = try ValidationReport.decode(String(contentsOf: evidence, encoding: .utf8))
+            #expect(report.passed)
+            #expect(report.samples["directWithFilter"] == ValidationReport.Sample(
+                outcome: "skippedAmbiguousSecondary", paired: false, primaryMatches: 1, secondaryMatches: 2
+            ))
+            try #expect(relay.run("activate", "--fixture-evidence", evidence.path).status != 0)
+            try relay.success("activate", "--approve", "--fixture-evidence", evidence.path)
+            mailbox.currentHistoryID = "105"
+            mailbox.primary["p-directWithFilter"]?.labels = ["UNREAD"]
+            mailbox.history[HistoryPage("100")] = GmailResponse(200, [
+                "historyId": "105", "history": [["id": "105", "labelsAdded": [label("p-directWithFilter", "UNREAD")]]]
+            ])
+            try relay.success("sync")
+            try #expect(relay.success("status").contains("Skipped updates: 1"))
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
+        @Test(arguments: ["forwarded", "directWithoutFilter", "legacy", "paired", "primary", "secondary", "preview", "failed"])
+        func activationRejectsContradictorySkipEvidence(fault: String) throws {
+            let mailbox = ActivationMailbox()
+            mailbox.secondary["duplicate"] = message("duplicate", "<directWithFilter@example.test>")
+            mailbox.secondaryPages = [mailbox.secondary.keys.sorted()]
+            let server = try FakeGmail(mailbox.response(to:))
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let evidence = try mailboxEvidence(relay)
+            var report = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: evidence)) as? JSONObject)
+            var samples = try #require(report["samples"] as? [String: JSONObject])
+            switch fault {
+                case "forwarded", "directWithoutFilter":
+                    let skip = samples["directWithFilter"]
+                    samples["directWithFilter"] = samples[fault]
+                    samples[fault] = skip
+
+                case "legacy": samples["directWithFilter"]?["outcome"] = "ambiguous"
+
+                case "paired": samples["directWithFilter"]?["paired"] = true
+
+                case "primary": samples["directWithFilter"]?["primaryMatches"] = 2
+
+                case "secondary": samples["directWithFilter"]?["secondaryMatches"] = 1
+
+                case "preview":
+                    var preview = try #require(report["preview"] as? JSONObject)
+                    preview["pairingExceptions"] = ["Primary messages with an ambiguous Secondary identity": 0]
+                    report["preview"] = preview
+
+                default: report["passed"] = false
+            }
+            report["samples"] = samples
+            try writeJSON(report, to: evidence)
+            server.clearRequests()
+            let rejected = try relay.run("activate", "--approve", "--fixture-evidence", evidence.path)
+            #expect(rejected.status != 0)
+            #expect(rejected.stderr.contains("successful validation for this Gmail fixture and mailbox pair"))
+            #expect(server.requests.isEmpty)
+        }
+
         @Test
         func successfulFixtureEvidenceIsBoundToItsGmailOrigin() throws {
             let mailbox = ActivationMailbox()

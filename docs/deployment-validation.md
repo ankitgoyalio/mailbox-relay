@@ -220,7 +220,7 @@ and whether the forwarding filter matched.
 - A message directly addressed to both accounts with a matching filter.
 
 Use Gmail's **Show original** to copy only the RFC `Message-ID` from each
-of the two observed copies into the corresponding fields in a private copy
+mailbox into the corresponding fields in a private copy
 of [the example plan](../Deployment/validation-plan.example.json). Keep the plan
 off shared storage. The code checks the supplied header values and looks up
 exact matches independently. The operator confirms the actual delivery paths.
@@ -292,12 +292,24 @@ capture a new validation checkpoint and repeat the known actions instead.
 First activation can reuse the Primary inventory and still establishes a
 fresh sync Checkpoint. A saved inventory never grants approval.
 
-Require `environment: live` and `passed: true`. Each delivery path must show
-one exact match in each mailbox. The reported history must show read followed
-by unread on the existing example. Review the aggregate mismatch counts and
-pairing exceptions in `preview`. Inspect individual rows privately with the
-normal `preview` command if needed. Review any ordinary delivery path failure
-before activation. Missing, mismatched or ambiguous samples fail the check.
+Require `environment: live` and `passed: true`. All three paths can pass with
+one eligible exact match in each mailbox. The forwarded example and direct
+delivery without a matching filter always require this unique pair.
+
+For `directWithFilter` only, direct delivery and forwarding can leave multiple
+Secondary copies. Validation also passes this sample when the relay verifies
+that it skips the duplicates. Check for one eligible Primary match, at least
+two exact Secondary matches, `outcome: "skippedAmbiguousSecondary"` and
+`paired: false`. The preview must count at least one Primary message with an
+ambiguous Secondary identity. Sync leaves all copies untouched while the
+identity remains ambiguous. An older `ambiguous` result cannot establish a
+skip. Rerun validation to collect fresh evidence.
+
+Missing or mismatched samples, duplicate Primary matches and any other
+ambiguity fail the check. The reported history must show read followed by
+unread on the existing forwarded example. Review the aggregate mismatch
+counts and pairing exceptions in `preview`. Inspect individual rows privately
+with the normal `preview` command if needed.
 
 The aggregate counts describe an observation window. Gmail reads span API
 requests, so choose settled examples. When Gmail deduplication prevents a
