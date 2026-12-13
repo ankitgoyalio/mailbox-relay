@@ -32,6 +32,23 @@ extension CLIIntegrationTests {
         }
 
         @Test
+        func initialGapExplainsLostChangesAndRetiresStaleIntentWithoutCleanup() throws {
+            let (relay, mailbox, server) = try relayWithGap(initial: true)
+            let report = try relay.success("recovery-report")
+            #expect(report.contains("Primary read-status changes since the checkpoint may be lost"))
+            #expect(report.contains("recover --approve"))
+            #expect(report.contains("Pending updates to retire: 1"))
+            #expect(report.contains("p-existing\tread"))
+            #expect(report.contains("Primary read, Secondary unread (1)"))
+            try #expect(relay.success("sync").contains("Pending updates: 1"))
+            try #expect(relay.success("recover", "--approve").contains("Retired Pending updates: 1"))
+            mailbox.history[HistoryPage("200")] = GmailResponse(200, ["historyId": "200"])
+            try #expect(relay.success("sync").contains("Activation: inactive"))
+            try #expect(relay.success("status").contains("Pending updates: 0"))
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
+        @Test
         func approvedRecoveryRetiresOldUpdatesAndOnlyQueuesLaterChanges() throws {
             let (relay, mailbox, server) = try relayWithGap()
             defer { #expect(server.requests.allSatisfy { $0.method == "GET" && $0.body.isEmpty }) }
@@ -143,12 +160,13 @@ extension CLIIntegrationTests {
         }
 
         private func relayWithGap(
-            _ mailbox: HistoryMailbox = HistoryMailbox()
+            _ mailbox: HistoryMailbox = HistoryMailbox(), initial: Bool = false
         ) throws -> (RelayCLI, HistoryMailbox, FakeGmail) {
             mailbox.secondary["s-existing"] = message("s-existing", "<existing@example.test>", "UNREAD")
             mailbox.searches["existing@example.test"] = [["s-existing"]]
             let server = try FakeGmail(mailbox.response(to:))
             let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            if initial { try relay.success("validation-checkpoint") }
             try relay.success("poll")
             mailbox.history[HistoryPage("100")] = GmailResponse(
                 200,

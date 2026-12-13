@@ -208,7 +208,10 @@ struct InventoryCache: Sendable {
             } catch is GmailHistoryExpired {
                 if carrying { throw RelayFailure("Expired \(client.role.name) history. Cannot carry this inventory.") }
                 try db.execute("DELETE FROM scan")
-                throw RelayFailure("Expired \(client.role.name) inventory history. Retry to rebuild the inventory.")
+                throw ExpiredHistorySource(
+                    role: client.role, checkpoint: history,
+                    errorDescription: "Expired \(client.role.name) inventory history. Retry to rebuild the inventory."
+                )
             }
             guard let end = UInt64(changes.history), let observed = UInt64(current), end >= observed,
                   let start = UInt64(history), end > start else {

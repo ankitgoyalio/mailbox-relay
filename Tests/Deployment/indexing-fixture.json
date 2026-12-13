@@ -1,0 +1,25 @@
+{
+  "source": "fixture",
+  "tier": "unknown",
+  "setupMs": 150999,
+  "consentMs": 91000,
+  "interruptionsMs": [
+    30000,
+    10000
+  ],
+  "validationMs": 9999,
+  "primary": {
+    "indexed": 18300,
+    "scanEndMs": 4200000,
+    "resumedMessages": 500,
+    "cachedMessages": 18300,
+    "finalRefreshMs": 850
+  },
+  "secondary": {
+    "indexed": 290,
+    "scanEndMs": 64000,
+    "resumedMessages": 0,
+    "cachedMessages": 290,
+    "finalRefreshMs": 310
+  }
+}

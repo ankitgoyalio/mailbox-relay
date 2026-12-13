@@ -4,6 +4,12 @@ import Foundation
 
 struct GmailHistoryExpired: Error {}
 
+struct ExpiredHistorySource: LocalizedError {
+    let role: MailboxRole
+    let checkpoint: String
+    let errorDescription: String?
+}
+
 enum PrimaryHistoryChange {
     case delivered(String)
     case deleted(String)
