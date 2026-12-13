@@ -42,6 +42,7 @@ enum ScheduledSync {
                     inventoryConfigPath: configPath
                 )
                 if status.activation == nil {
+                    _ = try await mailboxes.secondary.mailboxInventory()
                     let fresh = try await FreshCheckpoint.capture(using: mailboxes)
                     try liveApproval?.requireUnchanged()
                     try state.activate(from: fresh, approval: fingerprint)
