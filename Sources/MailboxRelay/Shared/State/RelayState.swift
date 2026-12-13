@@ -33,14 +33,26 @@ struct RelayProgress {
     static let empty = Self(checkpoint: nil, lastSuccessfulRun: nil, historyGap: nil)
 }
 
+struct RelayBusy: LocalizedError {
+    var errorDescription: String? { "Relay busy. Check \(RelayBuild.command) status and try again later." }
+}
+
+enum IndexingStage: String {
+    case verify, scan
+
+    func event(_ detail: String) -> String { rawValue + ":" + detail }
+}
+
 struct PendingUpdate {
     let primaryID: String
     let isUnread: Bool
     let queuedAt: String
     let waitingForCopy: Bool
+    var lookupStartedAt: String?
 
     func lookupDeadline() throws -> Date {
-        try Date(queuedAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)).addingTimeInterval(3600)
+        guard let lookupStartedAt else { throw RelayFailure("Pending update lookup has not started.") }
+        return try Date(lookupStartedAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)).addingTimeInterval(3600)
     }
 }
 
@@ -202,7 +214,7 @@ struct RelayState {
     static func acquireLock(_ lock: Int32, wait: Bool = true) throws {
         while flock(lock, wait ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 {
             if !wait, errno == EWOULDBLOCK {
-                throw RelayFailure("Relay busy. Check \(RelayBuild.command) status and try again later.")
+                throw RelayBusy()
             }
             guard errno == EINTR else { throw RelayFailure("Could not lock relay state.") }
         }
@@ -241,6 +253,13 @@ struct RelayState {
                     PRAGMA user_version = 4;
                     """)
             }
+            if try state.schemaVersion() == "4" {
+                try state.database.execute("""
+                    ALTER TABLE pending_updates ADD COLUMN lookup_started_at TEXT;
+                    UPDATE pending_updates SET lookup_started_at = queued_at WHERE counterpart_missing = 1;
+                    PRAGMA user_version = 5;
+                    """)
+            }
         }
         return state
     }
@@ -269,14 +288,23 @@ struct RelayState {
     }
 
     func pendingUpdates() throws -> [PendingUpdate] {
-        // Read-only status can inspect a v1 database before the first writable migration.
-        let missing = try schemaVersion() == "1" ? "0" : "counterpart_missing"
-        return try database.query("SELECT primary_id, unread, queued_at, \(missing) FROM pending_updates ORDER BY primary_id") { row in
+        // Read-only status can inspect older versions before the first writable migration.
+        let version = try schemaVersion()
+        let missing = version == "1" ? "0" : "counterpart_missing"
+        let started = version == "5" ? "lookup_started_at" : "queued_at"
+        return try database.query("SELECT primary_id, unread, queued_at, \(missing), \(started) FROM pending_updates ORDER BY primary_id") { row in
             guard let primaryID = row.text(0), let unread = row.text(1), let queuedAt = row.text(2) else {
                 throw RelayFailure("Relay state contains an invalid Pending update.")
             }
-            return PendingUpdate(primaryID: primaryID, isUnread: unread == "1", queuedAt: queuedAt, waitingForCopy: row.text(3) == "1")
+            return PendingUpdate(primaryID: primaryID, isUnread: unread == "1", queuedAt: queuedAt, waitingForCopy: row.text(3) == "1", lookupStartedAt: row.text(4))
         }
+    }
+
+    func beginLookup(_ update: inout PendingUpdate, at date: Date) throws {
+        guard update.lookupStartedAt == nil else { return }
+        let started = Self.timestamp(date)
+        try database.run("UPDATE pending_updates SET lookup_started_at = ? WHERE primary_id = ?", [started, update.primaryID])
+        update.lookupStartedAt = started
     }
 
     func setCounterpartMissing(_ missing: Bool, for update: PendingUpdate) throws {
@@ -638,7 +666,7 @@ struct RelayState {
     // Successful authentication resolves access failures, but a scan may still be blocked.
     func clearVerificationNotices() throws {
         guard try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'indexing_notices'", decode: { _ in true }).isEmpty else { return }
-        try database.execute("DELETE FROM indexing_notices WHERE event LIKE 'verify:%'")
+        try database.run("DELETE FROM indexing_notices WHERE event LIKE ?", [IndexingStage.verify.event("%")])
     }
 
     func finishIndexing() throws {
@@ -761,7 +789,7 @@ struct RelayState {
                         try database.run("""
                             INSERT INTO pending_updates (primary_id, unread, queued_at) VALUES (?, ?, ?)
                             ON CONFLICT (primary_id) DO UPDATE SET unread = excluded.unread, queued_at = excluded.queued_at,
-                                counterpart_missing = 0
+                                counterpart_missing = 0, lookup_started_at = NULL
                             """, [id, isUnread ? "1" : "0", timestamp])
                 }
             }
@@ -864,7 +892,7 @@ struct RelayState {
     }
 
     private func checkBinding(_ binding: StateBinding) throws {
-        guard try ["1", "2", "3", "4"].contains(schemaVersion()) else {
+        guard try ["1", "2", "3", "4", "5"].contains(schemaVersion()) else {
             throw RelayFailure("Unsupported relay SQLite schema version.")
         }
         let matching = try database.query("""

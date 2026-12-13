@@ -37,7 +37,8 @@ enum PendingUpdateDrain {
         }
 
         var firstFailure: (any Error)?
-        for update in try state.pendingUpdates() {
+        for var update in try state.pendingUpdates() {
+            try state.beginLookup(&update, at: now())
             let pairing: MessagePairing
             do {
                 guard let primary = try await mailboxes.primary.messageMetadata(id: update.primaryID) else {

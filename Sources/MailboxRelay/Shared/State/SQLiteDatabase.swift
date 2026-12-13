@@ -96,6 +96,7 @@ final class SQLiteDatabase {
     }
 
     private func check(_ result: Int32, expecting expected: Int32 = SQLITE_OK) throws {
+        if result == SQLITE_BUSY || result == SQLITE_LOCKED { throw RelayBusy() }
         guard result == expected else {
             throw RelayFailure("Could not use relay SQLite storage (SQLite \(result)).")
         }

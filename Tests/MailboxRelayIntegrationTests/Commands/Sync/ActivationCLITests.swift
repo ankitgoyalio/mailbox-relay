@@ -173,6 +173,53 @@ extension CLIIntegrationTests {
         }
 
         @Test
+        func throttledMailboxLeavesPeerFreeToFinish() throws {
+            let mailbox = ActivationMailbox()
+            var throttled = true
+            let server = try FakeGmail { request in
+                if !request.path.hasPrefix("/gmail/") { return consent(request) }
+                if throttled, request.token == primaryToken, request.path == messagesPath {
+                    return GmailResponse(429, headers: ["Retry-After": "120"])
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("setup")
+            let interrupted = try relay.run("sync")
+            #expect(interrupted.status != 0)
+            #expect(!interrupted.stdout.contains("Notification:"))
+            throttled = false
+            server.clearRequests()
+            try #expect(relay.success("sync").contains("Both mailboxes indexed."))
+            #expect(server.requests.filter { $0.path == messagesPath }.map(\.token) == [primaryToken])
+        }
+
+        @Test
+        func loginServiceDistinguishesBusyAndUnsafeInventory() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail { request in
+                request.path.hasPrefix("/gmail/") ? mailbox.response(to: request) : consent(request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("setup")
+            let lock = relay.state.appendingPathExtension("secondary.inventory.lock")
+            try Data().write(to: lock)
+            let handle = try FileHandle(forUpdating: lock)
+            try #require(flock(handle.fileDescriptor, LOCK_EX | LOCK_NB) == 0)
+            let busy = try relay.run("sync")
+            #expect(busy.status != 0)
+            #expect(!busy.stdout.contains("Notification:"))
+            try handle.close()
+            let inventory = relay.state.appendingPathExtension("secondary.inventory")
+            try Data().write(to: inventory)
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: inventory.path)
+            try #expect(relay.run("sync").stdout.contains("Notification: Mailbox Relay — Indexing needs attention."))
+            try #expect(!relay.run("sync").stdout.contains("Notification:"))
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: inventory.path)
+            try #expect(relay.success("sync").contains("Both mailboxes indexed."))
+        }
+
+        @Test
         func loginServiceQuietlyRebuildsAfterAnExpiredPageToken() throws {
             let mailbox = ActivationMailbox()
             mailbox.primaryPages = [["p-existing"], mailbox.primary.keys.filter { $0 != "p-existing" }]
@@ -870,15 +917,24 @@ extension CLIIntegrationTests {
             #expect(server.requests.allSatisfy { $0.method == "GET" })
         }
 
-        @Test(arguments: [primaryToken, secondaryToken])
-        func validationRebuildsOnlyTheCorruptInventory(token: String) throws {
+        @Test(arguments: [primaryToken, secondaryToken], [true, false])
+        func validationRebuildsOnlyTheCorruptInventory(token: String, malformedMetadata: Bool) throws {
             let mailbox = ActivationMailbox()
             let server = try FakeGmail(mailbox.response(to:))
             let relay = try RelayCLI(RelayConfiguration(server.baseURL))
             _ = try mailboxEvidence(relay)
             let role = token == primaryToken ? "primary" : "secondary"
             let file = relay.state.appendingPathExtension(role + ".inventory")
-            try Data("damaged inventory".utf8).write(to: file)
+            if malformedMetadata {
+                let damage = Process()
+                damage.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+                damage.arguments = [file.path, "UPDATE messages SET metadata = '{'"]
+                try damage.run()
+                damage.waitUntilExit()
+                try #require(damage.terminationStatus == 0)
+            } else {
+                try Data("damaged inventory".utf8).write(to: file)
+            }
             server.clearRequests()
 
             _ = try mailboxEvidence(relay)
@@ -957,10 +1013,36 @@ extension CLIIntegrationTests {
             let failure = try relay.run("validate-mailboxes", relay.scratch.file("plan.json").path)
             #expect(failure.status != 0)
             #expect(failure.stdout.isEmpty)
+            #expect(server.requests.contains { $0.path == messagesPath && $0.token == token && $0.query["pageToken"] != nil })
             reject = false
+            server.clearRequests()
             _ = try mailboxEvidence(relay)
-            #expect(server.requests.filter { $0.path == messagesPath }.map(\.token) == [token, token, token, token])
-            #expect(server.requests.filter { $0.path == messagesPath + "/" + first }.count == 2)
+            let lists = server.requests.filter { $0.path == messagesPath }
+            #expect(lists.allSatisfy { $0.token == token })
+            #expect(lists.contains { $0.query["pageToken"] == nil })
+            #expect(server.requests.contains { $0.path == messagesPath + "/" + first })
+        }
+
+        @Test
+        func unusualIdentityUsesLiveListingWhenValidationOwnsTheInventory() throws {
+            let mailbox = ActivationMailbox()
+            let unusual = "<part+tag@example.test>"
+            mailbox.primary["p-existing"] = message("p-existing", unusual)
+            mailbox.secondary["s-read"] = message("s-read", unusual, "UNREAD")
+            let server = try FakeGmail(mailbox.response(to:))
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("activate", "--approve", "--fixture-evidence", mailboxEvidence(relay).path)
+            mailbox.history[HistoryPage("100")] = GmailResponse(
+                200, ["historyId": "105", "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]]
+            )
+            mailbox.currentHistoryID = "105"
+            let lock = try FileHandle(forUpdating: relay.state.appendingPathExtension("secondary.inventory.lock"))
+            defer { try? lock.close() }
+            try #require(flock(lock.fileDescriptor, LOCK_EX | LOCK_NB) == 0)
+            server.clearRequests()
+            try #expect(relay.success("sync").contains("Pending updates: 0"))
+            #expect(server.requests.contains { $0.path == messagesPath && $0.token == secondaryToken })
+            try #expect(gmailWrites(server.requests) == [["removeLabelIds": ["UNREAD"]]])
         }
 
         @Test
@@ -1634,8 +1716,6 @@ extension CLIIntegrationTests {
             try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: evidence.path)
             let logs = relay.scratch.file(logDirectory)
             try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: relay.state.path)
-            let inventories = ["primary", "secondary"].map { relay.scratch.file("relay.json.sqlite3." + $0 + ".inventory") }
-            let before = try inventories.map { try Data(contentsOf: $0) }
             for name in [
                 "validation.2026-01-30.jsonl", "validation.2026-01-30.err", "validation.2026-01-31.jsonl", "other.err",
                 "indexing.2026-01-30.jsonl", "indexing.2026-01-31.jsonl", "indexing.2026-01-30.err"
@@ -1650,9 +1730,10 @@ extension CLIIntegrationTests {
                 "indexing.2026-01-30.err", "indexing.2026-01-31.jsonl", "indexing.2026-03-01.jsonl",
                 "other.err", "validation.2026-01-31.jsonl", "validation.2026-03-01.jsonl"
             ])
-            let after = try inventories.map { try Data(contentsOf: $0) }
-            #expect(before == after)
             try #expect(relay.success(activate) == status)
+            server.clearRequests()
+            _ = try mailboxEvidence(relay)
+            #expect(!server.requests.contains { $0.path == messagesPath })
         }
 
         @Test

@@ -46,6 +46,30 @@ extension CLIIntegrationTests {
         }
 
         @Test
+        func firstLookupAfterInterruptedIntakeGetsAFullHour() throws {
+            let mailbox = ApplyMailbox()
+            mailbox.searches.removeAll()
+            let server = try FakeGmail(mailbox.response(to:))
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["now"] = "2026-06-01T10:00:00Z"
+            let relay = try RelayCLI(configuration)
+            try relay.success("poll")
+            mailbox.history[HistoryPage("100")] = GmailResponse(
+                200, ["historyId": "105", "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]]
+            )
+            try #require(relay.success("poll").contains("Pending updates: 1"))
+            mailbox.history[HistoryPage("105")] = GmailResponse(200, ["historyId": "105"])
+            configuration.fixture?["now"] = "2026-06-01T12:00:00Z"
+            try configuration.write(to: relay.config)
+            try #expect(relay.success("apply").contains("Retry until 2026-06-01T13:00:00"))
+            configuration.fixture?["now"] = "2026-06-01T12:59:59Z"
+            try configuration.write(to: relay.config)
+            mailbox.searches["existing@example.test"] = [["s-read"]]
+            try relay.success("apply")
+            try #expect(gmailWrites(server.requests) == [["removeLabelIds": ["UNREAD"]]])
+        }
+
+        @Test
         func retriesEmptySearchForAnHourAndLaterChangeReopensLookup() throws {
             final class DelayedMailbox: ApplyMailbox {
                 var searchFailure = false

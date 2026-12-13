@@ -213,7 +213,9 @@ do {
             )
 
         case .validateMailboxes:
-            try await MailboxValidation.run(configuration: configuration, configPath: path, planPath: arguments[1])
+            try await GmailReadPacer.$indexing.withValue(true) {
+                try await MailboxValidation.run(configuration: configuration, configPath: path, planPath: arguments[1])
+            }
 
         case .apply:
             try await FixtureApply.run(configuration: configuration, configPath: path)

@@ -82,7 +82,12 @@ struct InventoryCache: Sendable {
         let file = path + "." + client.role.rawValue + ".inventory"
         let lock = try RelayState.openPrivateFile(file + ".lock")
         defer { close(lock) }
-        try RelayState.acquireLock(lock, wait: false)
+        do {
+            try RelayState.acquireLock(lock, wait: false)
+        } catch is RelayBusy where identity != nil {
+            // Sync must still prove uniqueness while validation owns the shared cache.
+            return try await load(client, db: SQLiteDatabase(path: ":memory:"), matching: identity, progress: progress)
+        }
         let descriptor = try RelayState.openPrivateFile(file)
         defer { close(descriptor) }
         var info = stat()
@@ -97,6 +102,25 @@ struct InventoryCache: Sendable {
             }
         }
         let db = try SQLiteDatabase(path: file)
+        do {
+            return try await load(client, db: db, matching: identity, progress: progress)
+        } catch is DamagedMetadata {
+            try db.execute("DELETE FROM scan")
+            return try await load(client, db: db, matching: identity, progress: progress)
+        }
+    }
+
+    private struct DamagedMetadata: Error {}
+
+    private func decode(_ json: String?, id: String?) throws -> GmailMessageMetadata {
+        guard let json, let message = try? JSONDecoder().decode(GmailMessageMetadata.self, from: Data(json.utf8)),
+              message.id == id else { throw DamagedMetadata() }
+        return message
+    }
+
+    private func load(
+        _ client: GmailClient, db: SQLiteDatabase, matching identity: MessageIdentity?, progress: InventoryProgress?
+    ) async throws -> [GmailMessageMetadata] {
         try db.execute("""
             CREATE TABLE IF NOT EXISTS scan (binding TEXT NOT NULL, history TEXT NOT NULL, token TEXT);
             CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, metadata TEXT NOT NULL, identity TEXT);
@@ -161,9 +185,9 @@ struct InventoryCache: Sendable {
             current = try await currentProfile(client).historyId
         }
         try await refresh(client, db: db, anchor: history, observed: current)
-        let sql = "SELECT metadata FROM messages" + (identity == nil ? "" : " WHERE identity = ?")
+        let sql = "SELECT metadata, id FROM messages" + (identity == nil ? "" : " WHERE identity = ?")
         let messages = try db.query(sql, identity.map { [$0.value] } ?? []) { row in
-            try JSONDecoder().decode(GmailMessageMetadata.self, from: Data((row.text(0) ?? "").utf8))
+            try decode(row.text(0), id: row.text(1))
         }
         await progress?(messages.count, reused, .complete)
         metrics.completed = true
@@ -272,13 +296,10 @@ struct InventoryCache: Sendable {
         let failure = RelayFailure("Could not confirm a complete \(client.role.name) inventory. Retry later.")
         guard let total = profile.messagesTotal, total > 0 else { throw failure }
         let replaced = removed.union(updated.map(\.id))
-        let decoder = JSONDecoder()
         let cached = try db.query("SELECT id, metadata FROM \(schema).messages") { row -> GmailMessageMetadata? in
             guard let id = row.text(0), !id.isEmpty, let json = row.text(1) else { throw failure }
             if replaced.contains(id) { return nil }
-            let message = try decoder.decode(GmailMessageMetadata.self, from: Data(json.utf8))
-            guard id == message.id else { throw failure }
-            return message
+            return try decode(json, id: id)
         }
         let messages = cached.compactMap { $0 } + updated
         // A profile may omit Spam and Trash. Even an exact count can mask

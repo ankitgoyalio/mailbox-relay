@@ -165,15 +165,7 @@ struct MailboxValidation {
             try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
                 guard try state.activation() == nil, try state.progress().historyGap == nil else { throw expired }
                 let initial = try state.initialCheckpoint()
-                if initial != expired.checkpoint {
-                    // A scan or validation sample can have its own history position.
-                    do {
-                        _ = try await mailboxes.primary.primaryHistory(after: initial)
-                        throw expired
-                    } catch is GmailHistoryExpired {
-                        // Only confirmed expiry of the original checkpoint stops activation.
-                    }
-                }
+                try await expired.confirmSetupExpiry(initial, primary: mailboxes.primary)
                 try state.latchHistoryGap(expiredCheckpoint: initial)
             }
             throw RelayFailure(GapRecovery.guidance)

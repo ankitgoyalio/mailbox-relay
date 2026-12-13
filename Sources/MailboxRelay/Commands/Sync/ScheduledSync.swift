@@ -76,7 +76,7 @@ enum ScheduledSync {
             _ = try LoginDeployment.capture(configuration: configuration, configPath: configPath)
             try LiveDeployment.requireLaunchdParent()
         }
-        func recordFailure(_ error: any Error, in state: RelayState, indexingStage: String? = nil) throws {
+        func recordFailure(_ error: any Error, in state: RelayState, indexingStage: IndexingStage? = nil) throws {
             let rejected = (error as? RejectedGrant)?.role
             if let role = try state.recordScheduledFailure(failureMessage(for: error), rejected: rejected),
                let notice = RelayNotice(rawValue: role.rawValue) {
@@ -102,7 +102,7 @@ enum ScheduledSync {
         // Keep the worker lock across the scan, but release the state lock so disconnect can cancel it.
         var worker: Int32 = -1
         defer { if worker >= 0 { close(worker) } }
-        var indexing: (VerifiedMailboxes, String, String)?
+        var indexing: (mailboxes: VerifiedMailboxes, id: String, checkpoint: String)?
         try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, createState in
             let status = try state?.status() ?? RelayStatus(progress: .empty, pending: [])
             if status.blocksSync { return }
@@ -130,7 +130,7 @@ enum ScheduledSync {
                     }
                     try state?.finishScheduledRun()
                 } catch {
-                    try recordFailure(error, in: state ?? createState(), indexingStage: status.indexingID == nil ? nil : "verify")
+                    try recordFailure(error, in: state ?? createState(), indexingStage: status.indexingID == nil ? nil : .verify)
                     throw error
                 }
                 if configuration.fixture != nil || pause != nil {
@@ -191,7 +191,7 @@ enum ScheduledSync {
                     notify(.indexingBlocked)
                     throw RelayFailure(GapRecovery.guidance)
                 }
-                try recordFailure(error, in: state, indexingStage: "scan")
+                try recordFailure(error, in: state, indexingStage: .scan)
                 throw error
             }
             return
@@ -214,22 +214,27 @@ enum ScheduledSync {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 do {
-                    _ = try await mapGmailReads([mailboxes.primary, mailboxes.secondary]) { client in
-                        let start = ContinuousClock.now
-                        let profile = client.role == .primary ? mailboxes.primaryProfile : mailboxes.secondaryProfile
-                        _ = try await client.mailboxInventory { indexed, reused, phase in
-                            let snapshot = IndexingProgress(
-                                phase: phase, indexed: indexed, reused: reused, total: profile.messagesTotal, elapsed: ContinuousClock.now - start
-                            )
-                            try? await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, _ in
-                                try state?.recordProgress(snapshot, role: client.role, id: id)
+                    try await withThrowingTaskGroup(of: Void.self) { scans in
+                        for client in [mailboxes.primary, mailboxes.secondary] {
+                            scans.addTask {
+                                let start = ContinuousClock.now
+                                let profile = client.role == .primary ? mailboxes.primaryProfile : mailboxes.secondaryProfile
+                                _ = try await client.mailboxInventory { indexed, reused, phase in
+                                    let snapshot = IndexingProgress(
+                                        phase: phase, indexed: indexed, reused: reused, total: profile.messagesTotal, elapsed: ContinuousClock.now - start
+                                    )
+                                    try? await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, _ in
+                                        try state?.recordProgress(snapshot, role: client.role, id: id)
+                                    }
+                                }
                             }
                         }
+                        // Let the healthy mailbox commit its pages before reporting a peer failure.
+                        try await scans.waitForAll()
                     }
                 } catch let expired as ExpiredHistorySource where expired.role == .primary {
-                    if expired.checkpoint == checkpoint { throw GmailHistoryExpired() }
-                    _ = try await mailboxes.primary.primaryHistory(after: checkpoint)
-                    throw expired
+                    try await expired.confirmSetupExpiry(checkpoint, primary: mailboxes.primary)
+                    throw GmailHistoryExpired()
                 }
                 // The login scan can start long after setup captured its checkpoint.
                 if checkpoint != mailboxes.primaryProfile.historyId {
@@ -244,18 +249,18 @@ enum ScheduledSync {
         }
     }
 
-    private static func indexingFailureEvent(_ error: any Error, stage: String) -> String? {
+    private static func indexingFailureEvent(_ error: any Error, stage: IndexingStage) -> String? {
         switch error {
             case let http as GmailHTTPError:
                 guard !http.willRebuildInventory, (400..<500).contains(http.statusCode), ![408, 429].contains(http.statusCode),
                       http.reason?.isRateLimit != true, http.reason != .dailyLimitExceeded else { return nil }
-                return "\(stage):\(http.role.rawValue):\(http.statusCode):\(http.reason?.rawValue ?? "")"
+                return stage.event("\(http.role.rawValue):\(http.statusCode):\(http.reason?.rawValue ?? "")")
 
             case GoogleRequestFailure.refresh(let role, let code) where (400..<500).contains(code) && ![408, 429].contains(code):
-                return "\(stage):oauth:\(role.rawValue):\(code)"
+                return stage.event("oauth:\(role.rawValue):\(code)")
 
-            case is RelayFailure where stage == "verify":
-                return "verify:configuration"
+            case is RelayFailure:
+                return stage.event("configuration")
 
             default:
                 return nil

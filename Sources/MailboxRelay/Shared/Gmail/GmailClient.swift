@@ -212,12 +212,12 @@ struct GmailClient: Sendable {
                 (data, http) = try await response(for: request)
             } catch let failure as GoogleRequestFailure {
                 guard read, let pacer = readPacer, retries < 2 else { throw failure }
-                await pacer.pause(role, seconds: 1 << retries)
+                try await pacer.pause(role, seconds: 1 << retries)
                 retries += 1
                 continue
             }
             if (200..<300).contains(http.statusCode), http.statusCode != 204 {
-                await readPacer?.succeeded(role)
+                try? await readPacer?.succeeded(role)
                 return data
             }
             if http.statusCode == 401, !refreshed,
@@ -234,7 +234,7 @@ struct GmailClient: Sendable {
             let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init) ?? 0
             if let pacer = readPacer, rateLimited || (read && transientFailure) {
                 let delay = max(1 << retries, retryAfter)
-                await pacer.pause(role, seconds: delay, throttled: rateLimited, shared: reason == .rateLimitExceeded)
+                try await pacer.pause(role, seconds: delay, throttled: rateLimited, shared: reason == .rateLimitExceeded)
                 if read, retries < 5, retryAfter <= 60 {
                     retries += 1
                     continue

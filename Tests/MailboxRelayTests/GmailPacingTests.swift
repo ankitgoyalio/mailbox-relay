@@ -5,8 +5,8 @@ import Testing
 @testable import MailboxRelay
 
 struct GmailPacingTests {
-    @Test
-    func queuedSyncTakesTheNextSlotEvenWhenTheScanWakesFirst() async throws {
+    @Test(arguments: [true, false])
+    func queuedSyncTakesTheNextSlotEvenWhenTheScanWakesFirst(independent: Bool) async throws {
         enum Event: Sendable {
             case waiting(Duration, CheckedContinuation<Void, Never>)
             case completed(String)
@@ -14,10 +14,17 @@ struct GmailPacingTests {
         let (events, sender) = AsyncStream<Event>.makeStream()
         var iterator = events.makeAsyncIterator()
         let time = SimulatedTime()
-        let pacer = GmailReadPacer(now: { time.now }, sleep: { deadline in
-            await withCheckedContinuation { sender.yield(.waiting(deadline, $0)) }
-        })
-        let client = time.client(.primary, pacer: pacer)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func independentClient() -> GmailClient {
+            let pacer = GmailReadPacer(now: { time.now }, sleep: { deadline in
+                await withCheckedContinuation { sender.yield(.waiting(deadline, $0)) }
+            }, sharedPath: directory.appendingPathComponent("pacing").path)
+            return time.client(.primary, pacer: pacer)
+        }
+        let client = independentClient()
+        let syncClient = independent ? independentClient() : client
         _ = try await client.messageMetadata(id: "healthy")
         let scan = Task {
             defer { sender.yield(.completed("scan")) }
@@ -29,7 +36,7 @@ struct GmailPacingTests {
         }
         let sync = Task {
             defer { sender.yield(.completed("sync")) }
-            _ = try await client.messageMetadata(id: "healthy")
+            _ = try await syncClient.messageMetadata(id: "healthy")
         }
         guard case let .waiting(_, syncWake) = await iterator.next() else {
             scanWake.resume()
@@ -58,8 +65,17 @@ struct GmailPacingTests {
     @Test
     func projectThrottleDefersBothMailboxesIncludingSyncWrites() async throws {
         let time = SimulatedTime()
-        let primary = time.client(.primary)
-        let secondary = time.client(.secondary)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func independentClient(_ role: MailboxRole) -> GmailClient {
+            let pacer = GmailReadPacer(
+                now: { time.now }, sleep: { time.advance(to: $0) }, sharedPath: directory.appendingPathComponent("pacing").path
+            )
+            return time.client(role, pacer: pacer)
+        }
+        let primary = independentClient(.primary)
+        let secondary = independentClient(.secondary)
         await #expect(throws: GmailHTTPError.self) {
             try await primary.messageMetadata(id: "rateLimitExceeded")
         }
