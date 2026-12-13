@@ -1081,7 +1081,7 @@ extension CLIIntegrationTests {
             let revoking = TestSignal(), finishRevoke = TestSignal()
             defer { finishSync.signal(); finishRevoke.signal() }
             let server = try FakeGmail { request in
-                if request.path == historyPath, request.query["startHistoryId"] == ["100"] {
+                if mailbox.currentHistoryID == "106", request.path == historyPath, request.query["startHistoryId"] == ["100"] {
                     syncing.signal()
                     _ = finishSync.wait(5)
                 }
@@ -1095,6 +1095,7 @@ extension CLIIntegrationTests {
             let relay = try RelayCLI(RelayConfiguration(server.baseURL))
             let evidence = try mailboxEvidence(relay)
             try relay.success("activate", "--approve", "--fixture-evidence", evidence.path)
+            mailbox.currentHistoryID = "106"
             mailbox.history[HistoryPage("100")] = GmailResponse(200, ["historyId": "106"])
             let sync = try relay.start(["sync"])
             try #require(syncing.wait(3))
@@ -1323,7 +1324,78 @@ extension CLIIntegrationTests {
         }
 
         @Test
-        func syncStartsAtActivationAndNeverAppliesTheOldQueueOrMismatches() throws {
+        func expiredInitialHistoryBlocksActivationUntilRecovery() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let evidence = try mailboxEvidence(relay)
+            let activate = ["activate", "--approve", "--fixture-evidence", evidence.path]
+            mailbox.currentHistoryID = "120"
+            mailbox.history[HistoryPage("100")] = GmailResponse(200, [
+                "historyId": "120", "history": [["id": "120", "messages": [["id": "p-existing"]]]]
+            ])
+            _ = try mailboxEvidence(relay)
+            mailbox.history[HistoryPage("100")] = GmailResponse(404)
+            try #require(relay.run(activate).stderr.contains("History gap"))
+            try #expect(relay.success("status").contains("Activation: inactive"))
+            try #expect(relay.success("recovery-report").contains("Checkpoint: 100"))
+            try relay.success("recover", "--approve")
+            mailbox.history[HistoryPage("120")] = GmailResponse(200, ["historyId": "120"])
+            try #expect(relay.success(activate).contains("Checkpoint: 120"))
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
+        @Test
+        func initialIndexingReplaysValidationAndGivesLateCopiesAnHourAfterFirstSync() throws {
+            let mailbox = ActivationMailbox()
+            mailbox.currentHistoryID = "90"
+            let server = try FakeGmail { request in
+                if request.token == secondaryToken, request.path == profilePath, mailbox.secondary["s-late"] != nil {
+                    return GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "55"])
+                }
+                return mailbox.response(to: request)
+            }
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["now"] = "2026-06-01T09:00:00Z"
+            let relay = try RelayCLI(configuration)
+            try relay.success("validation-checkpoint")
+            mailbox.currentHistoryID = "100"
+            mailbox.primary["p-forwarded"]?.labels = ["UNREAD"]
+            mailbox.primary["late"] = message("late", "<late@example.test>", "UNREAD")
+            mailbox.primaryPages[0].append("late")
+            mailbox.history[HistoryPage("90")] = GmailResponse(200, ["historyId": "100", "history": [
+                ["id": "91", "labelsRemoved": [label("p-forwarded", "UNREAD")]],
+                ["id": "95", "labelsAdded": [label("p-forwarded", "UNREAD"), label("late", "UNREAD")]]
+            ]])
+            mailbox.inventoryAvailable = false
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
+            try #require(relay.run("validate-mailboxes", plan.path).status != 0)
+            mailbox.inventoryAvailable = true
+            _ = try mailboxEvidence(relay)
+            let evidence = try mailboxEvidence(relay)
+            try relay.success("sync")
+            configuration.fixture?["now"] = "2026-06-01T11:00:00Z"
+            try configuration.write(to: relay.config)
+            try relay.success("activate", "--approve", "--fixture-evidence", evidence.path)
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+            configuration.fixture?["now"] = "2026-06-01T12:00:00Z"
+            try configuration.write(to: relay.config)
+            let first = try relay.success("sync")
+            #expect(first.contains("Retry until 2026-06-01T13:00:00"))
+            #expect(server.requests.filter { $0.method == "POST" }.map(\.path) == ["\(messagesPath)/s-forwarded/modify"])
+            try #expect(gmailWrites(server.requests) == [["addLabelIds": ["UNREAD"]]])
+            configuration.fixture?["now"] = "2026-06-01T12:59:59Z"
+            try configuration.write(to: relay.config)
+            mailbox.secondary["s-late"] = message("s-late", "<late@example.test>")
+            mailbox.searches["late@example.test"] = [["s-late"]]
+            try #expect(relay.success("sync").contains("Pending updates: 0"))
+            #expect(mailbox.secondary["s-late"]?.labels == ["UNREAD"])
+            #expect(mailbox.secondary["s-read"]?.labels.contains("UNREAD") == true)
+        }
+
+        @Test
+        func activationReplaysSetupHistoryIndependentlyOfPollAndLeavesExistingMismatchesAlone() throws {
             let mailbox = ActivationMailbox()
 
             let server = try FakeGmail(mailbox.response(to:))
@@ -1352,11 +1424,12 @@ extension CLIIntegrationTests {
             try config.success("activate", "--approve", "--fixture-evidence", evidence)
             let status = try config.success("status")
             #expect(status.contains("Activation: active"))
-            #expect(status.contains("Checkpoint: 110"))
+            #expect(status.contains("Checkpoint: 100"))
             #expect(status.contains("Pending updates: 0"))
             mailbox.history[HistoryPage("110")] = GmailResponse(200, ["historyId": "110"])
             try config.success("sync")
-            #expect(server.requests.allSatisfy { request in request.method == "GET" })
+            try #expect(gmailWrites(server.requests) == [["removeLabelIds": ["UNREAD"]]])
+            server.clearRequests()
 
             mailbox.history[HistoryPage("110")] = GmailResponse(
                 200,
@@ -1389,7 +1462,8 @@ extension CLIIntegrationTests {
             #expect(rejected.status != 0)
             #expect(rejected.stderr.contains("Fixture evidence cannot authorize live activation"))
             #expect(server.requests.isEmpty)
-            #expect(!(FileManager.default.fileExists(atPath: config.state.path)))
+            try RelayConfiguration(server.baseURL).write(to: config.config)
+            try #expect(config.success("status").contains("Activation: inactive"))
         }
 
         @Test(arguments: ["SPAM", "TRASH", "duplicate", "missing"])
@@ -1501,7 +1575,8 @@ extension CLIIntegrationTests {
             #expect(rejected.status != 0)
             #expect(rejected.stderr.contains("successful validation for this Gmail fixture and mailbox pair"))
             #expect(otherURLServer.requests.isEmpty)
-            #expect(!(FileManager.default.fileExists(atPath: config.state.path)))
+            try RelayConfiguration(validatedURL).write(to: config.config)
+            try #expect(config.success("status").contains("Activation: inactive"))
         }
 
         @Test
@@ -1603,7 +1678,7 @@ extension CLIIntegrationTests {
             let config = try RelayCLI(RelayConfiguration(server.baseURL))
             let evidence = try mailboxEvidence(config).path
             try #expect(config.success("sync").contains("Activation: inactive"))
-            #expect(!(FileManager.default.fileExists(atPath: config.state.path)))
+            try #expect(config.success("status").contains("Pending updates: 0"))
             let activation = ["activate", "--approve", "--fixture-evidence", evidence]
             try config.success(activation)
 
@@ -1753,6 +1828,7 @@ class ActivationMailbox: ApplyMailbox {
             searches["\(delivery)@example.test"] = [[secondaryID]]
         }
         secondaryPages = [secondary.keys.sorted()]
+        history[HistoryPage("100")] = GmailResponse(200, ["historyId": "100"])
         history[HistoryPage("90")] = GmailResponse(
             200,
             [

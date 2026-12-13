@@ -42,7 +42,17 @@ enum ScheduledSync {
                     inventoryConfigPath: configPath
                 )
                 if status.activation == nil {
-                    let fresh = try await FreshCheckpoint.capture(using: mailboxes)
+                    let checkpoint = try state.initialCheckpoint()
+                    // Check continuity without queuing changes or starting the missing-copy timer.
+                    do {
+                        let batch = try await mailboxes.primary.primaryHistory(after: checkpoint)
+                        guard let end = UInt64(batch.checkpoint), let observed = UInt64(mailboxes.primaryProfile.historyId),
+                              end >= observed else { throw RelayFailure("Incomplete Primary history during activation.") }
+                    } catch is GmailHistoryExpired {
+                        try state.latchHistoryGap(expiredCheckpoint: checkpoint)
+                        throw RelayFailure("History gap. Review recovery-report and approve recovery before activating sync.")
+                    }
+                    let fresh = try await FreshCheckpoint(historyID: checkpoint, inventory: mailboxes.primary.mailboxInventory())
                     try liveApproval?.requireUnchanged()
                     try state.activate(from: fresh, approval: fingerprint)
                 } else {

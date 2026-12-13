@@ -200,7 +200,7 @@ do {
             try await LiveDeployment.verify(configuration: configuration, configPath: path)
 
         case .validationCheckpoint:
-            try await AuthValidation.printCheckpoint(configuration: configuration)
+            try await AuthValidation.printCheckpoint(configuration: configuration, configPath: path)
 
         case .carryInventory:
             try await InventoryCache.carry(configuration: configuration, configPath: path, evidencePath: arguments[1])

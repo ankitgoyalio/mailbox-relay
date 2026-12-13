@@ -1,10 +1,10 @@
 // AuthValidation.swift
 
 enum AuthValidation {
-    static func printCheckpoint(configuration: RelayConfiguration) async throws {
+    static func printCheckpoint(configuration: RelayConfiguration, configPath: String) async throws {
         let mailboxes = try await GmailAccess.verify(configuration: configuration)
-        guard UInt64(mailboxes.primaryProfile.historyId) != nil else {
-            throw RelayFailure("Gmail returned an invalid Primary mailbox history ID.")
+        try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
+            try state.beginInitialIndexing(at: mailboxes.primaryProfile.historyId)
         }
         print(mailboxes.primaryProfile.historyId)
     }

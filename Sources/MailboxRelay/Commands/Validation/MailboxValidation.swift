@@ -135,6 +135,9 @@ struct MailboxValidation {
         let plan = try Plan.load(from: planPath)
         let reconnectEvidence = try RelayState.readStatus(configuration: configuration, configPath: configPath).reconnectEvidence
         let mailboxes = try await GmailAccess.verify(configuration: configuration, inventoryConfigPath: configPath)
+        try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
+            try state.beginInitialIndexing(at: mailboxes.primaryProfile.historyId)
+        }
         // Bound the history read before inventorying. Never use the persisted poll checkpoint or queue.
         let batch = try await validationHistory(mailboxes.primary, plan: plan)
 

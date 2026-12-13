@@ -206,6 +206,12 @@ struct RelayState {
                     PRAGMA user_version = 2;
                     """)
             }
+            if try state.schemaVersion() == "2" {
+                try state.database.execute("""
+                    ALTER TABLE relay_state ADD COLUMN initial_checkpoint TEXT;
+                    PRAGMA user_version = 3;
+                    """)
+            }
         }
         return state
     }
@@ -531,6 +537,20 @@ struct RelayState {
         try database.run("UPDATE relay_activation SET approval = ? WHERE singleton = 1", [fingerprint])
     }
 
+    // Inventory refreshes and diagnostic polls must never move the start of setup replay.
+    func beginInitialIndexing(at historyID: String) throws {
+        guard UInt64(historyID) != nil else { throw RelayFailure("Gmail returned an invalid Primary mailbox history ID.") }
+        guard try activation() == nil else { return }
+        try database.run("UPDATE relay_state SET initial_checkpoint = ? WHERE initial_checkpoint IS NULL", [historyID])
+    }
+
+    func initialCheckpoint() throws -> String {
+        guard let checkpoint = try database.query("SELECT initial_checkpoint FROM relay_state", decode: { $0.text(0) }).first ?? nil else {
+            throw RelayFailure("Missing initial checkpoint. Repeat mailbox validation before activation.")
+        }
+        return checkpoint
+    }
+
     func activate(from fresh: FreshCheckpoint, approval: String) throws {
         try database.transaction {
             guard try activation() == nil else { throw RelayFailure("Sync is already active. Renew approval instead.") }
@@ -562,6 +582,9 @@ struct RelayState {
                 gap: gap, expiredCheckpoint: expiredCheckpoint, freshCheckpoint: fresh.historyID, at: retirementTime
             )
             try installFreshCheckpoint(fresh, at: retirementTime)
+            if try activation() == nil {
+                try database.run("UPDATE relay_state SET initial_checkpoint = ?", [fresh.historyID])
+            }
             return count
         }
     }
@@ -629,10 +652,10 @@ struct RelayState {
         }
     }
 
-    func latchHistoryGap() throws {
+    func latchHistoryGap(expiredCheckpoint: String? = nil) throws {
         try database.run(
-            "UPDATE relay_state SET history_gap = COALESCE(history_gap, ?) WHERE singleton = 1",
-            [Self.timestamp()]
+            "UPDATE relay_state SET history_gap = COALESCE(history_gap, ?), checkpoint = COALESCE(?, checkpoint) WHERE singleton = 1",
+            [Self.timestamp(), expiredCheckpoint]
         )
     }
 
@@ -724,7 +747,7 @@ struct RelayState {
     }
 
     private func checkBinding(_ binding: StateBinding) throws {
-        guard try ["1", "2"].contains(schemaVersion()) else {
+        guard try ["1", "2", "3"].contains(schemaVersion()) else {
             throw RelayFailure("Unsupported relay SQLite schema version.")
         }
         let matching = try database.query("""
