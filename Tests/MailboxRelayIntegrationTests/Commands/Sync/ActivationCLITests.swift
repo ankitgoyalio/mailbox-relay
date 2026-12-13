@@ -782,14 +782,19 @@ extension CLIIntegrationTests {
             let relay = try RelayCLI(RelayConfiguration(server.baseURL))
             let evidence = try mailboxEvidence(relay)
             mailbox.secondary["duplicate"] = message("duplicate", "<existing@example.test>", "SPAM")
+            mailbox.searches["existing@example.test"] = [["s-read", "duplicate"]]
             mailbox.currentHistoryID = "101"
             mailbox.history[HistoryPage("100")] = GmailResponse(200, ["historyId": "101", "history": [
-                ["id": "101", "labelsAdded": [label("p-existing", "STARRED")]]
+                ["id": "101", "labelsRemoved": [label("p-existing", "UNREAD")]]
             ]])
             changed = true
             server.clearRequests()
 
-            try relay.success("activate", "--approve", "--fixture-evidence", evidence.path)
+            let review = try relay.success("activate", "--approve", "--fixture-evidence", evidence.path)
+            #expect(review.contains("Secondary messages: 7"))
+            #expect(review.contains("Unique Message pairs: 4"))
+            #expect(review.contains("Pending updates: 0 (latest change"))
+            #expect(review.contains("Skipped ambiguous matches: 1"))
             for id in ["p-existing", "duplicate"] {
                 #expect(server.requests.filter { $0.path == messagesPath + "/" + id }.count == 1)
             }
@@ -798,6 +803,9 @@ extension CLIIntegrationTests {
             let result = try relay.run("validate-mailboxes", relay.scratch.file("plan.json").path)
             try #expect(ValidationReport.decode(result.stdout).preview.primaryReadSecondaryUnread == 0)
             #expect(!server.requests.contains { $0.path == messagesPath + "/duplicate" })
+            mailbox.history[HistoryPage("101")] = GmailResponse(200, ["historyId": "101"])
+            try #expect(relay.success("sync").contains("Skipped updates: 1"))
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
         }
 
         @Test(arguments: [primaryToken, secondaryToken])
@@ -1701,7 +1709,10 @@ extension CLIIntegrationTests {
             var configuration = RelayConfiguration(server.baseURL)
             configuration.fixture?["now"] = "2026-06-01T09:00:00Z"
             let relay = try RelayCLI(configuration)
-            try relay.success("validation-checkpoint")
+            let checkpoint = try relay.run("validation-checkpoint")
+            try #expect(checkpoint.successful() == "90\n")
+            #expect(checkpoint.stderr.contains("already unread in both mailboxes"))
+            #expect(checkpoint.stderr.contains("previously read Secondary copy unread"))
             mailbox.currentHistoryID = "100"
             mailbox.primary["p-forwarded"]?.labels = ["UNREAD"]
             mailbox.primary["late"] = message("late", "<late@example.test>", "UNREAD")
@@ -1718,6 +1729,18 @@ extension CLIIntegrationTests {
             _ = try mailboxEvidence(relay)
             let evidence = try mailboxEvidence(relay)
             try relay.success("sync")
+            let declined = try RelayProcess(
+                ["--config", relay.config.path, "activate", "--approve", "--fixture-evidence", evidence.path],
+                input: "no\n"
+            ).wait()
+            #expect(declined.status != 0)
+            #expect(declined.stdout.contains("Primary messages: 6"))
+            #expect(declined.stdout.contains("Secondary messages: 6"))
+            #expect(declined.stdout.contains("Unique Message pairs: 5"))
+            #expect(declined.stdout.contains("Pending updates: 2"))
+            #expect(declined.stdout.contains("Pre-existing mismatches left alone: 1"))
+            #expect(declined.stdout.hasSuffix("Enable sync? Type yes to approve: "))
+            try #expect(relay.success("status").contains("Activation: inactive"))
             configuration.fixture?["now"] = "2026-06-01T11:00:00Z"
             try configuration.write(to: relay.config)
             try relay.success("activate", "--approve", "--fixture-evidence", evidence.path)
@@ -2103,7 +2126,8 @@ extension CLIIntegrationTests {
             let evidence = try mailboxEvidence(development)
             #expect(!FileManager.default.fileExists(atPath: oldLog.path))
             let activate = ["activate", "--approve", "--fixture-evidence", evidence.path]
-            let before = try development.success(activate)
+            try development.success(activate)
+            let before = try development.success("status")
             #expect(before.contains("Environment: development"))
             try #expect(runProduction(production, activate).status != 0)
             try #expect(runProduction(development, ["status"]).status != 0)

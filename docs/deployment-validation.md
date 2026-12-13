@@ -239,7 +239,9 @@ exact matches independently. The operator confirms the actual delivery paths.
 If an expected Secondary copy never arrived, record the failed path and
 investigate before activation.
 
-Start with the existing forwarded Primary example unread. Capture the
+Choose an existing forwarded example already unread in both mailboxes.
+The validation read and unread actions count as ordinary changes. Replay
+can mark a previously read Secondary copy unread. Capture the
 checkpoint using the installed relay as the signed-in user.
 
 ```fish
@@ -301,8 +303,8 @@ The relay checks each inventory against Gmail history before reuse. If a
 page token or inventory history expires, the command fails. Retry to rebuild
 the affected inventory. If the validation plan's own history has expired,
 capture a new validation checkpoint and repeat the known actions instead.
-First activation can reuse the Primary inventory and still establishes a
-fresh sync Checkpoint. A saved inventory never grants approval.
+First activation refreshes both inventories and retains the initial
+Checkpoint. A saved inventory never grants approval.
 
 Require `environment: live` and `passed: true`. All three paths can pass with
 one eligible exact match in each mailbox. The forwarded example and direct
@@ -372,9 +374,12 @@ $relay --config "$config" activate --approve
 $relay --config "$config" status
 ```
 
-First activation establishes a fresh Primary checkpoint, rebuilds the identity
-index and discards the read-only queue. The next scheduled run can apply later
-eligible changes. Preview mismatches require a separate cleanup decision.
+At first activation, review both mailbox totals, unique pairs, pending updates,
+ambiguous matches and pre-existing mismatches. Type `yes` to enable sync.
+Any other answer cancels activation. The next scheduled run replays the
+latest eligible change per message from the initial checkpoint. Missing
+copies get an hour from first processing. Pre-existing mismatches alone
+do not trigger writes.
 
 ## Reconnect the same mailbox pair
 

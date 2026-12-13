@@ -179,7 +179,8 @@ struct RelayCLI {
     }
 
     func start(_ arguments: [String]) throws -> RelayProcess {
-        try RelayProcess(["--config", config.path] + arguments, directory: scratch.url)
+        let input = arguments.starts(with: ["activate", "--approve"]) ? "yes\n" : ""
+        return try RelayProcess(["--config", config.path] + arguments, directory: scratch.url, input: input)
     }
 
     func run(_ arguments: String...) throws -> CLIResult { try run(arguments) }
