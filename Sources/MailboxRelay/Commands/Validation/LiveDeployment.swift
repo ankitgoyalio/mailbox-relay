@@ -24,13 +24,14 @@ enum LiveDeployment {
     static let scopes = [MailboxRole.primary.rawValue: GmailScope.metadata.rawValue,
                          MailboxRole.secondary.rawValue: GmailScope.modify.rawValue]
 
-    static func verify(configuration: RelayConfiguration, configPath: String, log: OperationalLog? = nil, reconnectEvidence: String? = nil) async throws {
+    @discardableResult
+    static func verify(configuration: RelayConfiguration, configPath: String, log: OperationalLog? = nil, reconnectEvidence: String? = nil) async throws -> VerifiedMailboxes {
         guard let stamp = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath) else {
             throw RelayFailure("Deployment verification requires live Gmail configuration.")
         }
         #if os(macOS)
         try requireLaunchdParent()
-        let mailboxes = try await GmailAccess.verify(configuration: configuration)
+        let mailboxes = try await GmailAccess.verify(configuration: configuration, inventoryConfigPath: configPath)
         guard let fingerprint = mailboxes.credentialFingerprint else {
             throw RelayFailure("Deployment verification requires live Gmail grants.")
         }
@@ -40,6 +41,7 @@ enum LiveDeployment {
             processID: getpid(), serviceUID: getuid(), consoleAtLoginWindow: false,
             verifiedScopes: scopes, profilesVerified: true, reconnectEvidence: reconnectEvidence, credentialFingerprint: fingerprint
         ), log: log)
+        return mailboxes
         #endif
     }
 
@@ -230,16 +232,26 @@ extension LoginDeployment {
 
         private var serviceTarget: String { "gui/\(getuid())/\(LoginDeployment.label)" }
 
-        func requestSync() throws {
+        func requestInitialIndexing() {
+            do {
+                try requestSync(indexingOnly: true)
+            } catch {
+                print("Could not start indexing immediately. The login service will retry on its regular schedule.")
+            }
+        }
+
+        func requestSync(indexingOnly: Bool = false) throws {
             let path = directory.appendingPathComponent("relay.json").path
             let configuration = try RelayConfiguration.load(from: path)
             guard (configuration.fixture != nil) == (fixtureRoot != nil) else { throw unsafe }
             try RelayState.withIdleRelay(configuration: configuration, configPath: path) {
                 try verifyJob()
                 let status = try ScheduledSync.status(configuration: configuration, configPath: path)
+                if indexingOnly, status.indexingID == nil { return }
                 if status.blocksSync { throw RelayFailure(status.pause ?? "Finish reconnect or disconnect before syncing.") }
                 if status.progress.historyGap != nil { throw RelayFailure("Sync paused. Review the history gap before recovery.") }
                 try kickstart()
+                if indexingOnly { return }
                 print("Requested a LaunchAgent run. Check progress with \(RelayBuild.command) status.")
                 if status.activation == nil || status.pause != nil || status.rejectedGrant != nil {
                     print("Writes remain paused. \(status.pause ?? "Check mailbox authentication and activation approval.")")

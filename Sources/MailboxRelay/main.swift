@@ -129,6 +129,7 @@ do {
             if arguments == ["setup"] {
                 try SetupWizard.prepareInstallation(installation)
                 try await OAuthEnrollment.runFixture(configuration: RelayConfiguration.load(from: installedPath), configPath: installedPath)
+                installation.requestInitialIndexing()
                 exit(0)
             }
         }

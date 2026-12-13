@@ -9,6 +9,7 @@ enum SetupWizard {
         print("Environment: \(RelayBuild.environment)")
         print()
         try await OAuthEnrollment.runAtLogin(callbackPort: 0, setup: true)
+        try LoginDeployment.Homebrew().requestInitialIndexing()
     }
 
     static func prepareInstallation(_ installation: LoginDeployment.Homebrew) throws {

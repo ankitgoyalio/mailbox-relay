@@ -7,6 +7,101 @@ extension CLIIntegrationTests {
     struct ActivationCLITests {
         #if DEBUG && !MBRELAY_CONFIGURED
         @Test
+        func loginAfterWorkerTerminationResumesTheNextPageOnlyOnce() throws {
+            let mailbox = ActivationMailbox()
+            mailbox.primaryPages = [["p-existing"], mailbox.primary.keys.filter { $0 != "p-existing" }]
+            let blocked = TestSignal(), release = TestSignal()
+            defer { release.signal() }
+            let server = try FakeGmail { request in
+                if !request.path.hasPrefix("/gmail/") { return consent(request) }
+                if request.token == primaryToken, request.path == messagesPath, request.query["pageToken"] != nil, !blocked.isSet {
+                    blocked.signal()
+                    _ = release.wait(6)
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("setup")
+            let worker = try relay.start(["sync"])
+            try #require(blocked.wait(3))
+            server.clearRequests()
+            try #expect(relay.run("sync").stderr.contains("busy"))
+            #expect(!server.requests.contains { $0.token == primaryToken })
+            worker.stop()
+            release.signal()
+            server.clearRequests()
+            try #expect(relay.success("sync").contains("Activation: inactive"))
+            let pages = server.requests.filter { $0.token == primaryToken && $0.path == messagesPath }
+            #expect(pages.count == 1)
+            #expect(pages.first?.query["pageToken"] != nil)
+        }
+
+        @Test
+        func disconnectStopsAnInFlightLoginScanWithoutWaitingForGmail() throws {
+            let mailbox = ActivationMailbox()
+            let blocked = TestSignal(), release = TestSignal()
+            defer { release.signal() }
+            let server = try FakeGmail { request in
+                if request.path == "/revoke" { return GmailResponse(200) }
+                if !request.path.hasPrefix("/gmail/") { return consent(request) }
+                if request.path == messagesPath, request.token == primaryToken {
+                    blocked.signal()
+                    _ = release.wait(6)
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("setup")
+            let worker = try relay.start(["sync"])
+            try #require(blocked.wait(3))
+            let disconnect = try relay.start(["disconnect"])
+            try #require(disconnect.wait(seconds: 3).successful().contains("Disconnected"))
+            #expect(worker.hasExited(within: 2))
+            release.signal()
+            server.clearRequests()
+            try relay.success("sync")
+            #expect(server.requests.isEmpty)
+        }
+
+        @Test
+        func loginServiceResumesSetupAfterTerminalExitAndNetworkRecovery() throws {
+            let mailbox = ActivationMailbox()
+            mailbox.primaryPages = [["p-existing"], mailbox.primary.keys.filter { $0 != "p-existing" }]
+            var enrolling = true
+            var offline = true
+            let server = try FakeGmail { request in
+                if enrolling {
+                    if request.path == profilePath, request.token == primaryToken {
+                        return GmailResponse(200, ["emailAddress": primaryEmail, "historyId": "90"])
+                    }
+                    return consent(request)
+                }
+                if offline, request.token == primaryToken, request.path == messagesPath, request.query["pageToken"] != nil {
+                    return GmailResponse(503)
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("setup")
+            enrolling = false
+            try #expect(relay.run("sync").status != 0)
+            #expect(server.requests.contains { $0.path == messagesPath && $0.token == secondaryToken })
+            #expect(server.requests.contains { $0.path == messagesPath + "/p-existing" })
+            offline = false
+            server.clearRequests()
+            try #expect(relay.success("sync").contains("Activation: inactive"))
+            #expect(server.requests.contains { $0.path == messagesPath && $0.query["pageToken"] != nil })
+            #expect(!server.requests.contains { $0.path == messagesPath + "/p-existing" || $0.method != "GET" })
+            server.clearRequests()
+            try relay.success("sync")
+            #expect(server.requests.allSatisfy { $0.path == profilePath })
+            let evidence = try mailboxEvidence(relay)
+            #expect(!server.requests.contains { $0.path == messagesPath })
+            let approved = try relay.success("activate", "--approve", "--fixture-evidence", evidence.path)
+            #expect(approved.contains("Checkpoint: 90"))
+        }
+
+        @Test
         func indexingDiagnosticsCountOnlyInventoryRequestsAndRedactPrivateData() throws {
             let mailbox = ActivationMailbox()
             let throttle = TestSignal()

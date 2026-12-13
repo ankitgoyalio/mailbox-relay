@@ -59,15 +59,22 @@ enum OAuthEnrollment {
         _ = try LoginDeployment.capture(configuration: configuration, configPath: path)
         _ = try RelayState.readStatus(configuration: configuration, configPath: path)
         if roles == nil, (try? GmailAccess.enrolledCredentialFingerprint()) != nil {
-            _ = try await GmailAccess.verify(configuration: configuration)
+            let verified = try await GmailAccess.verify(configuration: configuration)
             print("Both login Keychain grants verified.")
+            if setup {
+                try await RelayState.withExclusiveAccess(configuration: configuration, configPath: path) { state in
+                    try state.scheduleIndexing(at: verified.primaryProfile.historyId)
+                }
+                print(backgroundNotice)
+                print(nextSteps)
+            }
             return
         }
-        let grants = try await collectGrants(
+        let (grants, checkpoint) = try await collectGrants(
             client, configuration: configuration, callbackPort: callbackPort, roles: roles ?? MailboxRole.allCases
         )
         let helper = relay.deletingLastPathComponent().appendingPathComponent(RelayBuild.helperName)
-        try await RelayState.withEnrollment(configuration: configuration, configPath: path, roles: roles) {
+        try await RelayState.withEnrollment(configuration: configuration, configPath: path, roles: roles, setupCheckpoint: setup ? checkpoint : nil) {
             _ = try LoginDeployment.capture(configuration: configuration, configPath: path)
             if roles != nil {
                 try replaceGrants(grants, helper: helper, relay: relay)
@@ -81,6 +88,7 @@ enum OAuthEnrollment {
         }
         _ = try await GmailAccess.verify(configuration: configuration)
         print("Both login Keychain grants verified.")
+        if setup { print(backgroundNotice) }
         print(nextSteps)
     }
 
@@ -92,6 +100,7 @@ enum OAuthEnrollment {
         : "Before approving sync, verify grant durability independently. A missing refresh token lifetime does not prove durability."
 
     private static let saveFailure = RelayFailure("Mailbox Relay could not save both grants. Writes remain paused.")
+    private static let backgroundNotice = "You can close this terminal. The login service will index both mailboxes in the background."
     private static let nextSteps = "Writes remain paused until scheduled authentication, live pairing validation and explicit activation approval."
 
     #if DEBUG && !MBRELAY_CONFIGURED
@@ -103,19 +112,20 @@ enum OAuthEnrollment {
         print(grantNotice)
         if roles != nil { _ = try RelayState.readStatus(configuration: configuration, configPath: configPath) }
         let client = DesktopOAuthClient(projectID: "fixture", clientID: "fixture-client", clientSecret: "fixture-secret")
-        let grants = try await collectGrants(client, configuration: configuration, callbackPort: 0, roles: roles ?? MailboxRole.allCases)
+        let (grants, checkpoint) = try await collectGrants(client, configuration: configuration, callbackPort: 0, roles: roles ?? MailboxRole.allCases)
         let session = GmailAccess.makeSession()
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: fixture.baseURL.appendingPathComponent("enroll-login-pair"))
         request.httpMethod = "POST"
         request.httpBody = try JSONEncoder().encode(grants)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        try await RelayState.withEnrollment(configuration: configuration, configPath: configPath, roles: roles) {
+        try await RelayState.withEnrollment(configuration: configuration, configPath: configPath, roles: roles, setupCheckpoint: roles == nil ? checkpoint : nil) {
             let (_, response) = try await session.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 204 else {
                 throw saveFailure
             }
         }
+        if roles == nil { print(backgroundNotice) }
         print(nextSteps)
     }
     #endif
@@ -123,7 +133,7 @@ enum OAuthEnrollment {
     private static func collectGrants(
         _ client: DesktopOAuthClient,
         configuration: RelayConfiguration, callbackPort: UInt16, roles: [MailboxRole] = MailboxRole.allCases
-    ) async throws -> [String: Credential] {
+    ) async throws -> ([String: Credential], String?) {
         if roles.contains(.primary) {
             print("Primary mailbox (\(configuration.primaryEmail)): read message metadata and read status (gmail.metadata).")
         }
@@ -135,17 +145,20 @@ enum OAuthEnrollment {
         defer { session.finishTasksAndInvalidate() }
         do {
             var grants: [String: Credential] = [:]
+            var checkpoint: String?
             for role in roles {
-                grants[role.rawValue] = try await authorize(
+                let (credential, profile) = try await authorize(
                     client, role: role,
                     email: role == .primary ? configuration.primaryEmail : configuration.secondaryEmail,
                     session: session, callbackPort: callbackPort, fixture: configuration.fixture
                 )
+                grants[role.rawValue] = credential
+                if role == .primary { checkpoint = profile.historyId }
             }
             guard Set(grants.values.map(\.refreshToken)).count == roles.count else {
                 throw RelayFailure("The Primary mailbox and Secondary mailbox require separate refresh tokens.")
             }
-            return grants
+            return (grants, checkpoint)
         } catch let failure as RelayFailure {
             throw RelayFailure("\(failure.message) No grants were saved.")
         } catch {
@@ -222,7 +235,7 @@ enum OAuthEnrollment {
     private static func authorize(
         _ client: DesktopOAuthClient, role: MailboxRole, email: String, session: URLSession,
         callbackPort: UInt16, fixture: FixtureConfiguration?
-    ) async throws -> Credential {
+    ) async throws -> (Credential, GmailProfile) {
         let listener = try OAuthCallback(port: callbackPort)
         let state = randomURLToken()
         let verifier = randomURLToken()
@@ -274,12 +287,12 @@ enum OAuthEnrollment {
             throw RelayFailure("Production cannot use a time-limited refresh token for the \(role.name).")
         }
         let grant = GmailGrant(accessToken: token.access_token, scopes: Set(token.scope.split(separator: " ").map(String.init)))
-        try await GmailAccess.verifyEnrollment(
+        let profile = try await GmailAccess.verifyEnrollment(
             grant, role: role, email: email, session: session,
             baseURL: fixture?.baseURL ?? URL(string: "https://gmail.googleapis.com")!
         )
         print("  Verified the \(role.name) and its requested scope.")
-        return Credential(clientID: client.clientID, clientSecret: client.clientSecret, refreshToken: refresh)
+        return (Credential(clientID: client.clientID, clientSecret: client.clientSecret, refreshToken: refresh), profile)
     }
 
     private static func authorizationURL(

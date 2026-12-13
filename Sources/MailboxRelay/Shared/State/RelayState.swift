@@ -60,6 +60,7 @@ struct RelayStatus {
     var scheduledFailure: String? = nil
     var awaitingApproval = false
     var reconnectEvidence: String?
+    var indexingID: String?
     enum Connection {
         case connected, interrupted, removing, disconnected, reconnecting(MailboxRole)
     }
@@ -279,6 +280,9 @@ struct RelayState {
             progress: progress(), pending: pendingUpdates(), activation: activation(),
             rejectedGrant: rejectedGrant(), scheduledFailure: scheduledFailure()
         )
+        if report.activation == nil, try indexingScheduled() {
+            report.indexingID = try database.query("SELECT id FROM relay_indexing") { $0.text(0) }.first ?? nil
+        }
         if try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'relay_reconnect'", decode: { _ in true }).isEmpty {
             report.awaitingApproval = true
             report.reconnectEvidence = try database.query("SELECT evidence FROM relay_reconnect") { $0.text(0) }.first ?? nil
@@ -424,12 +428,16 @@ struct RelayState {
     // Keep setup and disconnect from replacing or deleting each other's credentials.
     static func withEnrollment(
         configuration: RelayConfiguration, configPath: String, roles: [MailboxRole]? = nil,
-        save: () async throws -> Void
+        setupCheckpoint: String? = nil, save: () async throws -> Void
     ) async throws {
         try await withStateLock(configuration: configuration, configPath: configPath) { existing, createState in
             let hasProgress = try existing?.hasDisconnectProgress() == true
             let interrupted = try existing?.enrollmentInterrupted() == true
-            guard roles != nil || hasProgress || interrupted else { return try await save() }
+            guard roles != nil || hasProgress || interrupted else {
+                try await save()
+                if let setupCheckpoint { try (existing ?? createState()).scheduleIndexing(at: setupCheckpoint) }
+                return
+            }
             let state = try existing ?? createState()
             let replacing = roles ?? MailboxRole.allCases
             if replacing.count == 1 {
@@ -457,6 +465,7 @@ struct RelayState {
                     DELETE FROM relay_reconnect;
                     INSERT INTO relay_reconnect VALUES (NULL);
                     """)
+                if let setupCheckpoint { try state.scheduleIndexing(at: setupCheckpoint) }
                 try state.resolveRejectedGrants(replacing)
                 if hasProgress {
                     for role in replacing { try state.recordDisconnect(role, removed: false, revoked: false) }
@@ -503,6 +512,7 @@ struct RelayState {
     func beginDisconnect() throws {
         try database.transaction {
             try prepareDisconnect()
+            try finishIndexing()
             if try enrollmentInterrupted() {
                 try database.execute("UPDATE relay_disconnect SET removed = 0, revoked = 0; DROP TABLE relay_enrolling")
             }
@@ -542,6 +552,21 @@ struct RelayState {
         guard UInt64(historyID) != nil else { throw RelayFailure("Gmail returned an invalid Primary mailbox history ID.") }
         guard try activation() == nil else { return }
         try database.run("UPDATE relay_state SET initial_checkpoint = ? WHERE initial_checkpoint IS NULL", [historyID])
+    }
+
+    func scheduleIndexing(at historyID: String) throws {
+        guard try activation() == nil else { return }
+        try beginInitialIndexing(at: historyID)
+        try database.execute("CREATE TABLE IF NOT EXISTS relay_indexing (id TEXT NOT NULL)")
+        try database.run("INSERT INTO relay_indexing SELECT ? WHERE NOT EXISTS (SELECT 1 FROM relay_indexing)", [UUID().uuidString])
+    }
+
+    private func indexingScheduled() throws -> Bool {
+        try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'relay_indexing'") { _ in true }.isEmpty
+    }
+
+    func finishIndexing() throws {
+        try database.execute("DROP TABLE IF EXISTS relay_indexing")
     }
 
     func initialCheckpoint() throws -> String {
