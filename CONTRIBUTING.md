@@ -41,3 +41,6 @@ They leave the installed relay and its approval alone. Keep real OAuth
 downloads and signing files outside the checkout. For separate live checks,
 see [deployment validation](docs/deployment-validation.md) and
 [private candidates](docs/private-candidates.md).
+
+For an optional live performance check and an offline reporting fixture, see
+[the indexing benchmark](docs/indexing-benchmark.md).
