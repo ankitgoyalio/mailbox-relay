@@ -75,6 +75,26 @@ enum ScheduledSync {
             _ = try LoginDeployment.capture(configuration: configuration, configPath: configPath)
             try LiveDeployment.requireLaunchdParent()
         }
+        func recordFailure(_ error: any Error, in state: RelayState) throws {
+            let rejected = (error as? RejectedGrant)?.role
+            guard let role = try state.recordScheduledFailure(failureMessage(for: error), rejected: rejected),
+                  let notice = ReconnectNotice(role.rawValue) else { return }
+            if configuration.fixture != nil {
+                print("Notification: \(notice.title) — \(notice.body)")
+            } else if let app = RelayBuild.verifiedNotificationApp() {
+                let launch = Process()
+                launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                launch.arguments = ["-g", "-n", app.path, "--args", notice.role]
+                launch.standardError = FileHandle.nullDevice
+                try? launch.run()
+                if launch.isRunning { launch.waitUntilExit() }
+            }
+        }
+
+        // Keep the worker lock across the scan, but release the state lock so disconnect can cancel it.
+        var worker: Int32 = -1
+        defer { if worker >= 0 { close(worker) } }
+        var indexing: (VerifiedMailboxes, String)?
         try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, createState in
             let status = try state?.status() ?? RelayStatus(progress: .empty, pending: [])
             if status.blocksSync { return }
@@ -82,31 +102,21 @@ enum ScheduledSync {
                 try printStatus(status, fixture: configuration.fixture != nil, log: log)
                 return
             }
-            func recordFailure(_ error: any Error, in state: RelayState) throws {
-                let rejected = (error as? RejectedGrant)?.role
-                guard let role = try state.recordScheduledFailure(failureMessage(for: error), rejected: rejected),
-                      let notice = ReconnectNotice(role.rawValue) else { return }
-                if configuration.fixture != nil {
-                    print("Notification: \(notice.title) — \(notice.body)")
-                } else if let app = RelayBuild.verifiedNotificationApp() {
-                    let launch = Process()
-                    launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-                    launch.arguments = ["-g", "-n", app.path, "--args", notice.role]
-                    launch.standardError = FileHandle.nullDevice
-                    try? launch.run()
-                    if launch.isRunning { launch.waitUntilExit() }
-                }
+            if status.indexingID != nil {
+                worker = try RelayState.openPrivateFile(configPath, readOnly: true)
+                try RelayState.acquireLock(worker, wait: false)
             }
-
             func verifyReadOnly(pause: String? = nil) async throws {
                 do {
                     let evidence = status.awaitingApproval ? (status.reconnectEvidence ?? UUID().uuidString) : nil
+                    let verified: VerifiedMailboxes
                     if configuration.fixture != nil {
-                        _ = try await GmailAccess.verify(configuration: configuration)
+                        verified = try await GmailAccess.verify(configuration: configuration, inventoryConfigPath: configPath)
                     } else {
-                        try await LiveDeployment.verify(configuration: configuration, configPath: configPath, log: log, reconnectEvidence: evidence)
+                        verified = try await LiveDeployment.verify(configuration: configuration, configPath: configPath, log: log, reconnectEvidence: evidence)
                     }
                     if let evidence { try state?.recordReconnectEvidence(evidence) }
+                    if let id = status.indexingID { indexing = (verified, id) }
                     try state?.finishScheduledRun()
                 } catch {
                     try recordFailure(error, in: state ?? createState())
@@ -157,6 +167,43 @@ enum ScheduledSync {
                 throw error
             }
             try printStatus(state.status(), fixture: configuration.fixture != nil, log: log)
+        }
+
+        guard let (mailboxes, indexingID) = indexing else { return }
+        do {
+            try await index(mailboxes, configuration: configuration, configPath: configPath, id: indexingID)
+        } catch {
+            try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, _ in
+                guard let state, try state.status().indexingID == indexingID else { return }
+                try recordFailure(error, in: state)
+                throw error
+            }
+            return
+        }
+        try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, _ in
+            if try state?.status().indexingID == indexingID { try state?.finishIndexing() }
+        }
+    }
+
+    private static func index(
+        _ mailboxes: VerifiedMailboxes, configuration: RelayConfiguration, configPath: String, id: String
+    ) async throws {
+        @Sendable
+        func stillScheduled() throws -> Bool {
+            try RelayState.readStatus(configuration: configuration, configPath: configPath).indexingID == id
+        }
+        guard try stillScheduled() else { return }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                _ = try await mapGmailReads([mailboxes.primary, mailboxes.secondary]) { client in
+                    _ = try await client.mailboxInventory()
+                }
+            }
+            group.addTask {
+                repeat { try await Task.sleep(for: .seconds(1)) } while try stillScheduled()
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
         }
     }
 

@@ -48,18 +48,24 @@ extension CLIIntegrationTests {
             try #require(failed.status != 0)
             #expect(google.requests.isEmpty)
             try plist.write(to: root.file("service"))
-            let setup = try RelayProcess(["setup"], input: input, environment: environment).wait().successful()
-            #expect(setup.contains("Writes remain paused"))
-            #expect(google.requests.compactMap { $0.query["login_hint"]?.first } == [primaryEmail, secondaryEmail])
-            let attributes = try FileManager.default.attributesOfItem(atPath: config.path)
-            #expect(attributes[.posixPermissions] as? Int == 0o600)
-
             let launchctl = root.file("launchctl")
             try Data("""
                 #!/bin/sh
                 echo "$*" >> calls
                 """.utf8).write(to: launchctl)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: launchctl.path)
+            let setup = try RelayProcess(["setup"], input: input, environment: environment).wait().successful()
+            let calls = root.file("calls")
+            try #expect(String(contentsOf: calls, encoding: .utf8) == "kickstart gui/\(getuid())/\(job)\n")
+            try FileManager.default.removeItem(at: calls)
+            #expect(setup.contains("Writes remain paused"))
+            #expect(setup.contains("background"))
+            #expect(setup.contains("validation and explicit activation approval"))
+            #expect(!google.requests.contains { $0.path == messagesPath })
+            #expect(google.requests.compactMap { $0.query["login_hint"]?.first } == [primaryEmail, secondaryEmail])
+            let attributes = try FileManager.default.attributesOfItem(atPath: config.path)
+            #expect(attributes[.posixPermissions] as? Int == 0o600)
+
             func trigger() throws -> CLIResult {
                 try RelayProcess(["sync", "now"], environment: environment).wait(seconds: 3)
             }
@@ -82,7 +88,6 @@ extension CLIIntegrationTests {
             let requested = try trigger().successful()
             #expect(requested.contains("Writes remain paused"))
             #expect(requested.contains("\(name) status"))
-            let calls = root.file("calls")
             try #expect(String(contentsOf: calls, encoding: .utf8) == "kickstart gui/\(getuid())/\(job)\n")
             #expect(google.requests.isEmpty)
 
@@ -421,6 +426,8 @@ func consent(_ request: GmailRequest) -> GmailResponse {
             ])
 
         case "/enroll-login-pair": return GmailResponse(204)
+
+        case messagesPath: return GmailResponse(200, ["messages": []])
 
         default: return GmailResponse(404)
     }
