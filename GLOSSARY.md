@@ -10,6 +10,9 @@ The Gmail mailbox where the user reads and manages their mail.
 **Secondary mailbox**:
 The Gmail mailbox that receives forwarded mail from the **Primary mailbox** and supplies messages for the digest.
 
+**Initial indexing**:
+The first scan of both mailboxes to establish which messages form a unique **Message pair**. It includes archived messages, Spam and Trash so that duplicate copies count toward uniqueness.
+
 **Message pair**:
 One message in the **Primary mailbox** and one message in the **Secondary mailbox** that uniquely share the same message identity, whether forwarded or delivered directly.
 

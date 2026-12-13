@@ -4,7 +4,7 @@ Homebrew manages Mailbox Relay as a LaunchAgent for the signed-in macOS account.
 
 ## Consequences
 
-After a reboot, sync resumes only once the operator signs in to the desktop. Before enabling writes, verify that the installed LaunchAgent can refresh both grants and identify both mailboxes in that session. First activation requires live pairing validation and explicit operator approval before establishing a fresh checkpoint.
+After a reboot, sync resumes only once the operator signs in to the desktop. Before enabling writes, verify that the installed LaunchAgent can refresh both grants and identify both mailboxes in that session. First activation requires live pairing validation and explicit operator approval before applying any changes from the [initial checkpoint](0006-index-mailboxes-in-the-background.md).
 
 When the deployment or grants change, the LaunchAgent collects fresh authentication evidence while writes remain paused. Renewing approval for the same mailbox pair preserves the checkpoint and Pending updates so the next sync can replay changes from the pause.
 

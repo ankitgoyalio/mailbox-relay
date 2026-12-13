@@ -36,4 +36,4 @@ Development builds may accept temporary grants and must warn that [External Test
 
 When authorization fails permanently, identify the affected mailbox in `mbrelay status` and send a deduplicated native macOS notification without email contents. Support `mbrelay reconnect primary` and `mbrelay reconnect secondary` independently. With no mailbox argument, reconnect both.
 
-Once the shared flow is validated, retire manual client JSON enrollment. The only existing installation is the maintainer's pre-release copy, so use a clean installation instead of building a migration path. Back up local state before resetting it. A fresh activation rebuilds the Primary mailbox index and starts from a new checkpoint.
+Once the shared flow is validated, retire manual client JSON enrollment. The only existing installation is the maintainer's pre-release copy, so use a clean installation instead of building a migration path. Back up local state before resetting it. A clean installation establishes its own [initial checkpoint](0006-index-mailboxes-in-the-background.md) before rebuilding the Primary mailbox index.
