@@ -42,15 +42,14 @@ struct GmailTokenRefreshTests {
 
     @Test
     func rateLimitedReadWaitsAndRetries() async throws {
-        let client = makeClient(pacer: GmailReadPacer()) {
+        let time = SimulatedTime()
+        let client = makeClient(pacer: time.automatic) {
             Issue.record("Quota errors should not refresh the token.")
             return GmailGrant(accessToken: "fresh", scopes: [])
         }
-        let clock = ContinuousClock()
-        let started = clock.now
         let profile: GmailProfile = try await client.get("rate-limited")
         #expect(profile.historyId == "100")
-        #expect(started.duration(to: clock.now) >= .seconds(1))
+        #expect(time.now >= .seconds(1))
     }
 
     @Test
@@ -72,7 +71,7 @@ struct GmailTokenRefreshTests {
 
     @Test
     func noContentReadWaitsAndRetries() async throws {
-        let client = makeClient(pacer: GmailReadPacer()) {
+        let client = makeClient(pacer: SimulatedTime().automatic) {
             Issue.record("An empty response should not refresh the token.")
             return GmailGrant(accessToken: "fresh", scopes: [])
         }
