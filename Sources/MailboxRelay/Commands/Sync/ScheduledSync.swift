@@ -21,7 +21,7 @@ enum ScheduledSync {
         try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
             let status = try state.status()
             guard status.progress.historyGap == nil else {
-                throw RelayFailure("History gap. Review recovery-report and approve recovery before activating sync.")
+                throw RelayFailure(GapRecovery.guidance)
             }
             let liveApproval = try deployment.map(LiveApproval.load(deployment:))
             if status.awaitingApproval {
@@ -50,7 +50,7 @@ enum ScheduledSync {
                               end >= observed else { throw RelayFailure("Incomplete Primary history during activation.") }
                     } catch is GmailHistoryExpired {
                         try state.latchHistoryGap(expiredCheckpoint: checkpoint)
-                        throw RelayFailure("History gap. Review recovery-report and approve recovery before activating sync.")
+                        throw RelayFailure(GapRecovery.guidance)
                     }
                     _ = try await mailboxes.secondary.mailboxInventory()
                     let fresh = try await FreshCheckpoint(historyID: checkpoint, inventory: mailboxes.primary.mailboxInventory())

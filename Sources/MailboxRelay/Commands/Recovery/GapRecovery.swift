@@ -1,12 +1,19 @@
 // GapRecovery.swift
 
 enum GapRecovery {
+    static let guidance = "History gap. Primary read-status changes since the checkpoint may be lost. Writes are paused. Run recovery-report for a read-only preview."
+
     private static let noGap = RelayFailure("No History gap is active. Run status to inspect relay health.")
 
     static func report(configuration: RelayConfiguration, configPath: String) async throws {
         let status = try RelayState.readStatus(configuration: configuration, configPath: configPath)
         try await printReport(status: status) {
             try await GmailAccess.verify(configuration: configuration)
+        }
+        if status.activation == nil {
+            try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
+                try state.recordRecoveryPreview(status.progress)
+            }
         }
     }
 
@@ -38,7 +45,12 @@ enum GapRecovery {
                 print("\(update.primaryID)\t\(update.isUnread ? "unread" : "read")\t\(update.queuedAt)")
             }
         }
+        print("Primary read-status changes since the checkpoint may be lost. Rebuilding inventories cannot restore them.")
         preview.printReport()
+        print("To retire the listed updates and start from a fresh checkpoint, run recover --approve. Mismatches will be left unchanged.")
+        if status.activation == nil {
+            print("Sync still requires successful validation and separate activation approval.")
+        }
     }
 
     private static func recover(
@@ -49,6 +61,7 @@ enum GapRecovery {
         guard let gap = progress.historyGap, let expiredCheckpoint = progress.checkpoint else {
             throw noGap
         }
+        try state.requireInitialRecoveryPreview()
         let fresh = try await FreshCheckpoint.capture(using: authorize())
         let retired = try state.recover(from: fresh, gap: gap, expiredCheckpoint: expiredCheckpoint)
         print("Fresh checkpoint: \(fresh.historyID)")

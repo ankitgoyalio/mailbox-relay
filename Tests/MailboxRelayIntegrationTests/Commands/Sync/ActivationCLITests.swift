@@ -1471,6 +1471,79 @@ extension CLIIntegrationTests {
         }
 
         @Test
+        func expiredValidationHistoryOnlyPausesWhenTheInitialCheckpointExpired() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            mailbox.currentHistoryID = "90"
+            try relay.success("validation-checkpoint")
+            mailbox.currentHistoryID = "100"
+            mailbox.history[HistoryPage("90")] = GmailResponse(404)
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
+            try #expect(relay.run("validate-mailboxes", plan.path).stderr.contains("recovery-report"))
+            try #expect(relay.success("status").contains("Health: History gap"))
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
+        @Test(arguments: [true, false])
+        func expiredInventoryChecksTheEarlierInitialCheckpoint(initialExpired: Bool) throws {
+            let mailbox = ActivationMailbox()
+            mailbox.currentHistoryID = "90"
+            let server = try FakeGmail { request in
+                if request.token == primaryToken, request.path == messagesPath {
+                    mailbox.currentHistoryID = "120"
+                    mailbox.history[HistoryPage("100")] = GmailResponse(404)
+                    mailbox.history[HistoryPage("90")] = initialExpired ? GmailResponse(404) : GmailResponse(200, ["historyId": "120"])
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("validation-checkpoint")
+            mailbox.currentHistoryID = "100"
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
+            let failed = try relay.run("validate-mailboxes", plan.path)
+            try #require(failed.status != 0)
+            #expect(failed.stderr.contains(initialExpired ? "recovery-report" : "Retry to rebuild"))
+            let status = try relay.success("status")
+            #expect(status.contains("Health: History gap") == initialExpired)
+            #expect(status.contains(initialExpired ? "Checkpoint: 90" : "Checkpoint: none"))
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
+        @Test
+        func historyExpiringDuringInitialScanStaysPausedAcrossInventoryRebuild() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail { request in
+                if request.token == primaryToken, request.path == messagesPath {
+                    mailbox.currentHistoryID = "120"
+                    mailbox.history[HistoryPage("100")] = GmailResponse(404)
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
+            let failed = try relay.run("validate-mailboxes", plan.path)
+            #expect(failed.stderr.contains("recovery-report"))
+            try #require(relay.success("status").contains("Health: History gap"))
+            let evidence = try mailboxEvidence(relay)
+            let activate = ["activate", "--approve", "--fixture-evidence", evidence.path]
+            try #expect(relay.run(activate).stderr.contains("History gap"))
+            try #expect(relay.success("recovery-report").contains("Checkpoint: 100"))
+            try #expect(relay.run("recover").stderr.contains("--approve"))
+            try #expect(relay.success("sync").contains("Health: History gap"))
+            try relay.success("recover", "--approve")
+            try #expect(relay.success("sync").contains("Activation: inactive"))
+            try #expect(relay.run("activate", "--approve").status != 0)
+            mailbox.history[HistoryPage("120")] = GmailResponse(200, ["historyId": "120"])
+            try #expect(relay.success(activate).contains("Checkpoint: 120"))
+            try #expect(relay.success("sync").contains("Pending updates: 0"))
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
+        @Test
         func expiredInitialHistoryBlocksActivationUntilRecovery() throws {
             let mailbox = ActivationMailbox()
             let server = try FakeGmail(mailbox.response(to:))
@@ -1485,6 +1558,8 @@ extension CLIIntegrationTests {
             mailbox.history[HistoryPage("100")] = GmailResponse(404)
             try #require(relay.run(activate).stderr.contains("History gap"))
             try #expect(relay.success("status").contains("Activation: inactive"))
+            let skipped = try relay.run("recover", "--approve")
+            try #require(skipped.stderr.contains("recovery-report"))
             try #expect(relay.success("recovery-report").contains("Checkpoint: 100"))
             try relay.success("recover", "--approve")
             mailbox.history[HistoryPage("120")] = GmailResponse(200, ["historyId": "120"])
