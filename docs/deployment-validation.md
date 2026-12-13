@@ -173,6 +173,36 @@ Use evidence from the same boot, installed binary, configuration, LaunchAgent
 and grants for all validation steps. Keep credentials and message contents
 out of the evidence.
 
+## Reuse completed development inventories once after a binary upgrade
+
+By default a changed executable invalidates both caches. For a binary-only
+development upgrade, keep the previous signed build’s successful LaunchAgent
+authentication record privately before upgrading. Save the exact single JSON
+object from the scheduled log in an account-owned mode 0600 file outside
+the installation. Use an absolute path without symlinks. This record identifies
+the old cache only. Collect fresh scheduled evidence for the new build.
+
+After the upgrade, before running validation or activation, run this command
+once while writes are paused. Set `previous_auth` to the saved file.
+
+```fish
+mbrelay-dev --config "$config" carry-inventory "$previous_auth"
+```
+
+The command verifies the signed installation and current grants. It requires
+the same host, login UID, environment, mailbox pair, configuration, LaunchAgent
+and credentials. Both inventories must have finished pagination. It replays
+Gmail history for each cache and checks the resulting counts against positive
+profile totals. If Gmail returns a 404 for changed metadata, the relay may
+list all IDs, including Spam and Trash, to verify the missing message.
+
+The two caches update together. A failed check leaves both originals in
+place and never starts a fresh scan. Retry after transient failures. If the
+old history expired or the bindings differ, ordinary validation will need
+to rebuild the affected inventories. The command leaves sync state, approval
+and authentication evidence unchanged. Complete full validation before
+approving the new build.
+
 ## Validate known delivery paths and transitions
 
 Choose three existing examples where you know how the messages were addressed

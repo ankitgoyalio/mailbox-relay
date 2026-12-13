@@ -133,7 +133,7 @@ enum LoginDeployment {
         return try readOwnedFile(path, forbiddenMode: 0o077)
     }
 
-    private static func readOwnedFile(_ path: String, forbiddenMode: mode_t) throws -> Data {
+    static func readOwnedFile(_ path: String, forbiddenMode: mode_t) throws -> Data {
         let descriptor = open(path, O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
         guard descriptor >= 0 else { throw RelayFailure("Could not open a login relay deployment file.") }
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)

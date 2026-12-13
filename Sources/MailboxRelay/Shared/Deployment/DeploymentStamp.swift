@@ -25,7 +25,7 @@ struct DeploymentStamp: Codable, Equatable {
     struct Identity: Encodable, Equatable {
         let environment: String
         let hostFingerprint: String
-        let executableSHA256: String
+        var executableSHA256: String
         let configurationSHA256: String
         let launchAgentSHA256: String
         let loginUID: UInt32

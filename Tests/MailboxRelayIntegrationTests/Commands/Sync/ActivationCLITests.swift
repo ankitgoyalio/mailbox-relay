@@ -6,9 +6,117 @@ import Testing
 extension CLIIntegrationTests {
     struct ActivationCLITests {
         #if DEBUG && !MBRELAY_CONFIGURED
+        private func developmentDeployment() -> JSONObject {
+            [
+                "environment": "development", "bootSession": UUID().uuidString,
+                "hostFingerprint": "host", "executableSHA256": String(repeating: "a", count: 64),
+                "configurationSHA256": "config", "launchAgentSHA256": "job", "loginUID": 501
+            ]
+        }
+
+        private func previousAuthentication(_ relay: RelayCLI, _ deployment: JSONObject) throws -> String {
+            let previous = relay.scratch.file("previous.json")
+            try writeJSON([
+                "schemaVersion": 2, "environment": "fixture", "observedAt": "2026-01-01T00:00:00Z",
+                "deployment": deployment, "processID": 123, "serviceUID": 501,
+                "consoleAtLoginWindow": false, "profilesVerified": true, "credentialFingerprint": "",
+                "verifiedScopes": ["primary": scopePrefix + "gmail.metadata", "secondary": scopePrefix + "gmail.modify"]
+            ], to: previous)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: previous.path)
+            let evidence = try #require(realpath(previous.path, nil))
+            defer { free(evidence) }
+            return String(cString: evidence)
+        }
+
+        @Test
+        func carryInventoryReplaysHistoryWithoutChangingSyncStateOrRescanning() throws {
+            let mailbox = CountedMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            var configuration = RelayConfiguration(server.baseURL)
+            var deployment = developmentDeployment()
+            configuration.fixture?["inventoryDeployment"] = deployment
+            let relay = try RelayCLI(configuration)
+            _ = try mailboxEvidence(relay)
+            let previous = try previousAuthentication(relay, deployment)
+            deployment["executableSHA256"] = String(repeating: "b", count: 64)
+            configuration.fixture?["inventoryDeployment"] = deployment
+            try configuration.write(to: relay.config)
+            let before = try relay.success("status")
+            mailbox.currentHistoryID = "110"
+            mailbox.history[HistoryPage("100")] = GmailResponse(200, [
+                "historyId": "110", "history": [["id": "110", "messages": [["id": "p-existing"]]]]
+            ])
+            mailbox.primary["p-existing"]?.labels = ["UNREAD"]
+            server.clearRequests()
+            try relay.success("carry-inventory", previous)
+            #expect(server.requests.contains { $0.path == messagesPath + "/p-existing" })
+            #expect(try relay.success("status") == before)
+            let plan = relay.scratch.file("plan.json")
+            let result = try ValidationReport.decode(relay.success("validate-mailboxes", plan.path))
+            #expect(result.preview.primaryReadSecondaryUnread == 0)
+            #expect(!server.requests.contains { $0.path == messagesPath })
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
+        @Test(arguments: ["partial", "grants", "host", "permissions", "expired", "total", "missingTotal"])
+        func carryInventoryRejectsUnsafeUpgradeAndPreservesOriginalCaches(fault: String) throws {
+            let mailbox = CountedMailbox()
+            var migrating = false
+            var interrupted = fault == "partial"
+            mailbox.secondaryPages = [["s-forwarded"], mailbox.secondary.keys.filter { $0 != "s-forwarded" }]
+            let server = try FakeGmail { request in
+                if request.token == secondaryToken {
+                    if interrupted, request.path == messagesPath, request.query["pageToken"] != nil {
+                        return GmailResponse(503)
+                    }
+                    if migrating, request.path == profilePath {
+                        if fault == "expired" { return GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "55"]) }
+                        if fault == "total" { return GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "50", "messagesTotal": 1]) }
+                        if fault == "missingTotal" { return profiles(request) }
+                    }
+                    if migrating, request.path == historyPath { return GmailResponse(404) }
+                }
+                return mailbox.response(to: request)
+            }
+            var configuration = RelayConfiguration(server.baseURL)
+            var deployment = developmentDeployment()
+            configuration.fixture?["inventoryDeployment"] = deployment
+            let original = configuration
+            let relay = try RelayCLI(configuration)
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
+            if interrupted {
+                try #require(relay.run("validate-mailboxes", plan.path).status != 0)
+                interrupted = false
+            } else {
+                _ = try mailboxEvidence(relay)
+            }
+            let previous = try previousAuthentication(relay, deployment)
+            deployment["executableSHA256"] = String(repeating: "b", count: 64)
+            if fault == "host" { deployment["hostFingerprint"] = "other" }
+            if fault == "permissions" { try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: previous) }
+            if fault == "grants" {
+                configuration.fixture?["primary"] = ["accessToken": "renewed", "scopes": [scopePrefix + "gmail.metadata"]]
+            }
+            configuration.fixture?["inventoryDeployment"] = deployment
+            try configuration.write(to: relay.config)
+            server.clearRequests()
+            migrating = true
+            let result = try relay.run("carry-inventory", previous)
+            #expect(result.status != 0)
+            #expect(result.stdout.isEmpty)
+            #expect(!server.requests.contains { $0.path == messagesPath })
+            migrating = false
+            try original.write(to: relay.config)
+            server.clearRequests()
+            _ = try mailboxEvidence(relay)
+            #expect(!server.requests.contains { $0.path == messagesPath && $0.query["pageToken"] == nil && (fault != "partial" || $0.token == secondaryToken) })
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
         @Test
         func validationReusesInventoriesAcrossBootsUntilDeploymentOrGrantsChange() throws {
-            let mailbox = ActivationMailbox()
+            let mailbox = CountedMailbox()
             let server = try FakeGmail(mailbox.response(to:))
             var configuration = RelayConfiguration(server.baseURL)
             let relay = try RelayCLI(configuration)
@@ -42,7 +150,7 @@ extension CLIIntegrationTests {
 
         @Test
         func missingChangeRequiresCompleteListingBeforeRemovingCachedMetadata() throws {
-            let mailbox = ActivationMailbox()
+            let mailbox = CountedMailbox()
             let server = try FakeGmail(mailbox.response(to:))
             let relay = try RelayCLI(RelayConfiguration(server.baseURL))
             _ = try mailboxEvidence(relay)
@@ -57,7 +165,7 @@ extension CLIIntegrationTests {
 
         @Test
         func missingChangeDiscoversUnreportedTrashDuplicateAcrossRestarts() throws {
-            let mailbox = ActivationMailbox()
+            let mailbox = CountedMailbox()
             let server = try FakeGmail(mailbox.response(to:))
             let relay = try RelayCLI(RelayConfiguration(server.baseURL))
             _ = try mailboxEvidence(relay)
@@ -74,12 +182,21 @@ extension CLIIntegrationTests {
             #expect(server.requests.allSatisfy { $0.method == "GET" })
         }
 
-        @Test(arguments: ["listed", "truncated", "empty", "repeated", "duplicate", "error", "unreadable", "total"])
+        @Test(arguments: ["listed", "truncated", "empty", "repeated", "duplicate", "error", "unreadable", "total", "missingTotal", "zeroTotal"])
         func missingChangeRejectsUnconfirmedAbsenceAndRetriesOriginalHistory(fault: String) throws {
-            let mailbox = ActivationMailbox()
+            let mailbox = CountedMailbox()
             var failing = false
             let server = try FakeGmail { request in
                 if failing, request.token == primaryToken {
+                    if fault == "missingTotal", request.path == messagesPath + "/extra" {
+                        Issue.record("Fetched unconfirmed metadata without a reliable total")
+                    }
+                    if fault == "missingTotal", request.path == profilePath {
+                        return GmailResponse(200, ["emailAddress": primaryEmail, "historyId": "110"])
+                    }
+                    if fault == "zeroTotal", request.path == profilePath {
+                        return GmailResponse(200, ["emailAddress": primaryEmail, "historyId": "110", "messagesTotal": 0])
+                    }
                     if fault == "total", request.path == profilePath {
                         return GmailResponse(200, ["emailAddress": primaryEmail, "historyId": "110", "messagesTotal": 5])
                     }
@@ -110,6 +227,8 @@ extension CLIIntegrationTests {
 
                 case "unreadable": mailbox.primaryPages[1].append("unknown")
 
+                case "missingTotal": mailbox.primaryPages[1].append("extra")
+
                 default: break
             }
             failing = true
@@ -126,8 +245,33 @@ extension CLIIntegrationTests {
         }
 
         @Test
+        func missingChangeStopsWhenHistoryKeepsMoving() throws {
+            let mailbox = CountedMailbox()
+            var changes = 0
+            let server = try FakeGmail { request in
+                let response = mailbox.response(to: request)
+                if mailbox.currentHistoryID != "100", request.token == primaryToken,
+                   request.path == messagesPath, request.query["pageToken"] == ["1"], changes < 10 {
+                    changes += 1
+                    mailbox.currentHistoryID = String(110 + changes)
+                    mailbox.history[HistoryPage("100")] = GmailResponse(200, [
+                        "historyId": mailbox.currentHistoryID, "history": [["id": "110", "messages": [["id": "p-existing"]]]]
+                    ])
+                }
+                return response
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            _ = try mailboxEvidence(relay)
+            loseChangedMessage(mailbox)
+            let result = try relay.run("validate-mailboxes", relay.scratch.file("plan.json").path)
+            #expect(result.status != 0)
+            #expect(result.stderr.contains("kept changing"))
+            #expect(changes < 10)
+        }
+
+        @Test
         func missingChangeRechecksHistoryBeforeCommittingAListing() throws {
-            final class RacingMailbox: ActivationMailbox {
+            final class RacingMailbox: CountedMailbox {
                 override func respond(_ request: GmailRequest) -> GmailResponse {
                     let response = super.respond(request)
                     if currentHistoryID == "110", request.token == primaryToken,
@@ -165,7 +309,7 @@ extension CLIIntegrationTests {
             let server = try FakeGmail { request in
                 if advanced, request.token == secondaryToken {
                     if request.path == profilePath {
-                        return GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "60"])
+                        return GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "60", "messagesTotal": mailbox.secondary.count])
                     }
                     if request.path == historyPath, request.query["startHistoryId"] == ["50"] {
                         return GmailResponse(200, ["historyId": "60", "history": [
@@ -1439,6 +1583,18 @@ extension CLIIntegrationTests {
             try Data(output.utf8).write(to: evidence)
             return evidence
         }
+    }
+}
+
+private class CountedMailbox: ActivationMailbox {
+    override func respond(_ request: GmailRequest) -> GmailResponse {
+        if request.token == primaryToken, request.path == profilePath {
+            return GmailResponse(200, ["emailAddress": primaryEmail, "historyId": currentHistoryID, "messagesTotal": primary.count])
+        }
+        if request.token == secondaryToken, request.path == profilePath {
+            return GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "50", "messagesTotal": secondary.count])
+        }
+        return super.respond(request)
     }
 }
 
