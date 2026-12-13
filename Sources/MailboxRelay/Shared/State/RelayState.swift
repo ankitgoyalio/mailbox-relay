@@ -37,6 +37,11 @@ struct PendingUpdate {
     let primaryID: String
     let isUnread: Bool
     let queuedAt: String
+    let waitingForCopy: Bool
+
+    func lookupDeadline() throws -> Date {
+        try Date(queuedAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)).addingTimeInterval(3600)
+    }
 }
 
 enum ApplyOutcome: String {
@@ -47,7 +52,7 @@ enum ApplyOutcome: String {
 struct RelayStatus {
     let progress: RelayProgress
     let pending: [PendingUpdate]
-    var skipped = 0
+    var skipReasons: [String: Int] = [:]
     var unmatched = 0
     var activation: String? = nil
     var pause: String? = nil
@@ -64,7 +69,7 @@ struct RelayStatus {
         return true
     }
 
-    func printReport() {
+    func printReport(showAge: Bool = false) {
         let health: String
         switch connection {
             case .interrupted: health = "Paused"
@@ -90,16 +95,32 @@ struct RelayStatus {
         if let rejectedGrant { print("Pause: \(RejectedGrant(role: rejectedGrant).localizedDescription)") }
         if let scheduledFailure { print("Scheduled sync failure: \(scheduledFailure)") }
         print("Checkpoint: \(progress.checkpoint ?? "none")")
-        print("Last successful run: \(progress.lastSuccessfulRun ?? "none")")
-        print("Pending updates: \(pending.count)")
-        print("Skipped updates: \(skipped)")
-        print("Unmatched updates: \(unmatched)")
+        var lastRun = progress.lastSuccessfulRun ?? "none"
+        if showAge, let timestamp = progress.lastSuccessfulRun,
+           let date = try? Date(timestamp, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)), date <= Date() {
+            lastRun += " (\(date.formatted(.relative(presentation: .numeric))))"
+        }
+        print("Last successful run: \(lastRun)")
         if let historyGap = progress.historyGap {
             print("History gap detected: \(historyGap)")
         }
+        print("\nCurrent queue")
+        print("Pending updates: \(pending.count)")
+        print("  Waiting for a Secondary copy: \(pending.filter(\.waitingForCopy).count)")
         for update in pending {
-            print("\(update.primaryID)\t\(update.isUnread ? "unread" : "read")")
+            var detail = "Queued for sync"
+            if update.waitingForCopy, let deadline = try? update.lookupDeadline() {
+                detail = "Waiting for a Secondary copy. Retry until \(deadline.ISO8601Format())"
+            }
+            print("\(update.primaryID)\t\(update.isUnread ? "unread" : "read")\t\(detail)")
         }
+
+        print("\nCumulative outcomes")
+        print("Skipped updates: \(skipReasons.values.reduce(0, +))")
+        for reason in skipReasons.keys.sorted() {
+            print("  \(reason): \(skipReasons[reason, default: 0])")
+        }
+        print("Unmatched updates: \(unmatched) (no confirmed match within one hour)")
     }
 }
 
@@ -213,17 +234,14 @@ struct RelayState {
     }
 
     func pendingUpdates() throws -> [PendingUpdate] {
-        try database.query("SELECT primary_id, unread, queued_at FROM pending_updates ORDER BY primary_id") { row in
+        // Read-only status can inspect a v1 database before the first writable migration.
+        let missing = try schemaVersion() == "1" ? "0" : "counterpart_missing"
+        return try database.query("SELECT primary_id, unread, queued_at, \(missing) FROM pending_updates ORDER BY primary_id") { row in
             guard let primaryID = row.text(0), let unread = row.text(1), let queuedAt = row.text(2) else {
                 throw RelayFailure("Relay state contains an invalid Pending update.")
             }
-            return PendingUpdate(primaryID: primaryID, isUnread: unread == "1", queuedAt: queuedAt)
+            return PendingUpdate(primaryID: primaryID, isUnread: unread == "1", queuedAt: queuedAt, waitingForCopy: row.text(3) == "1")
         }
-    }
-
-    func counterpartWasMissing(for update: PendingUpdate) throws -> Bool {
-        try !database.query("SELECT 1 FROM pending_updates WHERE primary_id = ? AND counterpart_missing = 1",
-                            [update.primaryID]) { _ in true }.isEmpty
     }
 
     func setCounterpartMissing(_ missing: Bool, for update: PendingUpdate) throws {
@@ -282,19 +300,40 @@ struct RelayState {
         guard try !database.query(
             "SELECT 1 FROM sqlite_schema WHERE name = 'apply_outcomes'", decode: { _ in true }
         ).isEmpty else { return report }
-        let counts = try database.query("SELECT outcome, COUNT(*) FROM apply_outcomes GROUP BY outcome") {
-            ($0.text(0), Int($0.text(1) ?? "") ?? 0)
+        let counts = try database.query("SELECT outcome, COUNT(*), reason FROM apply_outcomes GROUP BY outcome, reason") {
+            ($0.text(0), Int($0.text(1) ?? "") ?? 0, $0.text(2))
         }
-        for (outcome, count) in counts {
+        for (outcome, count, reason) in counts {
             switch outcome {
-                case ApplyOutcome.skipped.rawValue: report.skipped = count
+                case ApplyOutcome.skipped.rawValue:
+                    let label = Self.skipLabel(reason)
+                    report.skipReasons[label, default: 0] += count
 
-                case ApplyOutcome.unmatched.rawValue: report.unmatched = count
+                case ApplyOutcome.unmatched.rawValue: report.unmatched += count
 
                 default: break
             }
         }
         return report
+    }
+
+    private static func skipLabel(_ reason: String?) -> String {
+        if reason == "Primary message is no longer available" { return "Primary message unavailable" }
+        switch reason.flatMap(PairingException.init(rawValue:)) {
+            case .ambiguousPrimary: return "Ambiguous Primary match"
+
+            case .ambiguousSecondary: return "Ambiguous Secondary match"
+
+            case .excludedPrimary: return "Primary in Spam or Trash"
+
+            case .excludedSecondary: return "Secondary in Spam or Trash"
+
+            case .missingHeader: return "Missing Message-ID"
+
+            case .unusableHeader: return "Unusable Message-ID"
+
+            case .missingSecondary, nil: return "Other"
+        }
     }
 
     private func rejectedGrant() throws -> MailboxRole? {

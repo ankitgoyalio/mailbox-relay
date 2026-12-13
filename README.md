@@ -16,6 +16,14 @@ To request an immediate run, use `mbrelay sync now` or `mbrelay-dev sync now`.
 The LaunchAgent runs in the background. Check the last successful run with
 `mbrelay status` or `mbrelay-dev status`.
 
+The current queue includes changes waiting for a Secondary copy. Each
+waiting item shows its one-hour lookup deadline in UTC. If a complete
+Secondary index still matches Gmail history, the relay can skip a repeat
+search until the deadline. A live lookup resolves the final outcome.
+Cumulative counts include earlier runs. Skipped updates are grouped by
+reason, including duplicate matches. Unmatched updates had no confirmed
+pair within the hour. Neither count represents a current sync failure.
+
 Contributors can [build with their own Desktop OAuth client](docs/oauth-projects.md#build-a-configured-relay-on-macos).
 Supply one client per environment at build time. Plain SwiftPM builds support
 fixture tests and cannot enroll live accounts. Follow the

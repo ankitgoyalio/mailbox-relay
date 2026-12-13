@@ -92,6 +92,10 @@ extension CLIIntegrationTests {
             #expect(status.contains("Pending updates: 1"))
             #expect(status.contains("Unmatched updates: 0"))
 
+            #expect(status.contains("Current queue"))
+            #expect(status.contains("Waiting for a Secondary copy: 1"))
+            #expect(status.contains("p-existing\tread"))
+            #expect(status.contains("Retry until 2026-06-01T13:00:00"))
             try setTime("2026-06-01T12:59:59Z")
             try #expect(config.success("apply").contains("Pending updates: 1"))
             try setTime("2026-06-01T13:00:00Z")
@@ -123,6 +127,52 @@ extension CLIIntegrationTests {
             try setTime("2026-06-01T13:10:00Z")
             try #expect(config.success("apply").contains("Pending updates: 0"))
             try #expect(gmailWrites(server.requests) == [["addLabelIds": ["UNREAD"]]])
+        }
+
+        @Test(arguments: [false, true])
+        func skipsRepeatSearchOnlyWhileSecondaryInventoryIsCurrent(atDeadline: Bool) throws {
+            final class IndexedMailbox: ApplyMailbox {
+                var secondaryHistory = "50"
+
+                override func respond(_ request: GmailRequest) -> GmailResponse {
+                    if request.token == secondaryToken, request.path == profilePath {
+                        return GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": secondaryHistory])
+                    }
+                    return super.respond(request)
+                }
+            }
+            let mailbox = IndexedMailbox()
+            mailbox.primary["p-unread"] = message("p-unread", "<local@[x>@y:123]>")
+            mailbox.secondary["s-unread"] = message("s-unread", "<local@[x>@y:123]>")
+            mailbox.secondaryPages = [["s-unread"]]
+            mailbox.searches.removeAll()
+            let server = try FakeGmail(mailbox.response(to:))
+            var configuration = RelayConfiguration(server.baseURL)
+            configuration.fixture?["now"] = "2026-06-01T12:00:00Z"
+            let config = try RelayCLI(configuration)
+            try config.success("poll")
+            mailbox.history[HistoryPage("100")] = GmailResponse(200, [
+                "historyId": "105", "history": [["id": "105", "labelsRemoved": [
+                    label("p-existing", "UNREAD"), label("p-unread", "UNREAD")
+                ]]]
+            ])
+            mailbox.history[HistoryPage("105")] = GmailResponse(200, ["historyId": "105"])
+            try #require(config.success("apply").contains("Waiting for a Secondary copy: 1"))
+            server.clearRequests()
+            try #expect(config.success("apply").contains("Waiting for a Secondary copy: 1"))
+            #expect(!server.requests.contains { $0.token == secondaryToken && $0.path == messagesPath })
+            if atDeadline {
+                configuration.fixture?["now"] = "2026-06-01T13:00:00Z"
+                try configuration.write(to: config.config)
+                try #expect(config.success("apply").contains("Unmatched updates: 1"))
+                #expect(server.requests.contains { $0.token == secondaryToken && $0.path == messagesPath })
+                #expect(!server.requests.contains { $0.method == "POST" })
+                return
+            }
+            mailbox.secondaryHistory = "51"
+            mailbox.searches["existing@example.test"] = [["s-read"]]
+            try #expect(config.success("apply").contains("Pending updates: 0"))
+            #expect(server.requests.contains { $0.path == "\(messagesPath)/s-read/modify" })
         }
 
         @Test
@@ -292,7 +342,14 @@ extension CLIIntegrationTests {
             try config.success("apply")
             let status = try config.success("status")
             #expect(status.contains("Pending updates: 0"))
+            #expect(status.contains("Cumulative outcomes"))
             #expect(status.contains("Skipped updates: 5"))
+            #expect(status.contains("Ambiguous Primary match: 1"))
+            #expect(status.contains("Ambiguous Secondary match: 1"))
+            #expect(status.contains("Unusable Message-ID: 1"))
+            #expect(status.contains("Primary in Spam or Trash: 1"))
+            #expect(status.contains("Secondary in Spam or Trash: 1"))
+            #expect(status.contains("Waiting for a Secondary copy: 0"))
             #expect(status.contains("Unmatched updates: 0"))
             #expect(server.requests.allSatisfy { request in request.method == "GET" })
         }

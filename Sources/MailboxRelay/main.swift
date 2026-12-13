@@ -235,7 +235,7 @@ do {
             }
 
         case .status:
-            try ScheduledSync.status(configuration: configuration, configPath: path).printReport()
+            try ScheduledSync.status(configuration: configuration, configPath: path).printReport(showAge: configuration.fixture == nil)
 
         case .recoveryReport:
             try await GapRecovery.report(configuration: configuration, configPath: path)

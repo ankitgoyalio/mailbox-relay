@@ -35,7 +35,31 @@ struct InventoryCache: Sendable {
         let sampleBinding = try previousAuth.map {
             try previousBinding(Self.previousAuthentication($0, fixture: state.fixtureApprovalFingerprint != nil))
         } ?? binding
-        let file = path + "." + MailboxRole.primary.rawValue + ".inventory"
+        return try readInventory(.primary) { db in
+            let ids = try db.query("""
+                SELECT id FROM messages WHERE identity = ?
+                AND EXISTS (SELECT 1 FROM scan WHERE binding = ? AND token IS NULL) LIMIT 2
+                """, [identity.value, sampleBinding + MailboxRole.primary.rawValue]) { $0.text(0) }
+            guard ids.count == 1, let id = ids[0], !id.isEmpty else {
+                throw RelayFailure("Expected one forwarded sample in the bound Primary inventory.")
+            }
+            return id
+        }
+    }
+
+    // Only suppress a repeat miss. A hit still needs a live uniqueness check.
+    func secondaryStillMissing(_ identity: MessageIdentity, history: String) -> Bool {
+        guard UInt64(history) != nil else { return false }
+        return (try? readInventory(.secondary) { db in
+            try db.query("""
+                SELECT 1 FROM scan WHERE binding = ? AND history = ? AND token IS NULL
+                AND NOT EXISTS (SELECT 1 FROM messages WHERE identity = ?)
+                """, [binding + MailboxRole.secondary.rawValue, history, identity.value]) { _ in true }.first == true
+        }) ?? false
+    }
+
+    private func readInventory<T>(_ role: MailboxRole, read: (SQLiteDatabase) throws -> T) throws -> T {
+        let file = path + "." + role.rawValue + ".inventory"
         let lock = try RelayState.openPrivateFile(file + ".lock", readOnly: true)
         defer { close(lock) }
         try RelayState.acquireLock(lock, wait: false)
@@ -46,14 +70,7 @@ struct InventoryCache: Sendable {
             throw RelayFailure("Mailbox inventory requires private storage.")
         }
         let db = try SQLiteDatabase(path: file, readOnly: true)
-        let ids = try db.query("""
-            SELECT id FROM messages WHERE identity = ?
-            AND EXISTS (SELECT 1 FROM scan WHERE binding = ? AND token IS NULL) LIMIT 2
-            """, [identity.value, sampleBinding + MailboxRole.primary.rawValue]) { $0.text(0) }
-        guard ids.count == 1, let id = ids[0], !id.isEmpty else {
-            throw RelayFailure("Expected one forwarded sample in the bound Primary inventory.")
-        }
-        return id
+        return try read(db)
     }
 
     func load(

@@ -38,9 +38,23 @@ enum PendingUpdateDrain {
 
         var firstFailure: (any Error)?
         for update in try state.pendingUpdates() {
-            let pairing: MessagePairing?
+            let pairing: MessagePairing
             do {
-                pairing = try await pair(update, state: state, mailboxes: mailboxes)
+                guard let primary = try await mailboxes.primary.messageMetadata(id: update.primaryID) else {
+                    try state.complete(update, outcome: .skipped, reason: "Primary message is no longer available")
+                    continue
+                }
+                // A cached miss may defer a retry, never authorize a write or retire an update.
+                if update.waitingForCopy, !primary.isInSpamOrTrash, case .valid(let identity) = primary.identityHeader,
+                   try state.primaryIndex.gmailIDs(for: identity) == [primary.id],
+                   mailboxes.secondary.inventoryCache?.secondaryStillMissing(identity, history: mailboxes.secondaryProfile.historyId) == true,
+                   try now() < update.lookupDeadline() {
+                    continue
+                }
+                pairing = try await MessagePairing.resolve(
+                    primary: primary, primaryIDs: state.primaryIndex.gmailIDs(for:),
+                    secondaryMatches: mailboxes.secondary.exactMatches(for:)
+                )
             } catch {
                 if error is RejectedGrant { throw error }
                 firstFailure = firstFailure ?? error
@@ -48,12 +62,9 @@ enum PendingUpdateDrain {
             }
 
             switch pairing {
-                case .none:
-                    try state.complete(update, outcome: .skipped, reason: "Primary message is no longer available")
-
                 case .paired(let secondary):
-                    if try state.counterpartWasMissing(for: update) {
-                        guard try !lookupExpired(update, at: now()) else {
+                    if update.waitingForCopy {
+                        guard try now() < update.lookupDeadline() else {
                             try state.complete(update, outcome: .unmatched)
                             continue
                         }
@@ -76,7 +87,7 @@ enum PendingUpdateDrain {
                     try state.complete(update)
 
                 case .skipped(.missingSecondary):
-                    if try lookupExpired(update, at: now()) {
+                    if try now() >= update.lookupDeadline() {
                         try state.complete(update, outcome: .unmatched)
                     } else {
                         try state.setCounterpartMissing(true, for: update)
@@ -87,23 +98,5 @@ enum PendingUpdateDrain {
             }
         }
         if let firstFailure { throw firstFailure }
-    }
-
-    private static func lookupExpired(_ update: PendingUpdate, at date: Date) throws -> Bool {
-        let queuedAt = try Date(update.queuedAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))
-        return date.timeIntervalSince(queuedAt) >= 3600
-    }
-
-    private static func pair(
-        _ update: PendingUpdate,
-        state: RelayState,
-        mailboxes: VerifiedMailboxes,
-        isolation: isolated (any Actor)? = #isolation
-    ) async throws -> MessagePairing? {
-        guard let primary = try await mailboxes.primary.messageMetadata(id: update.primaryID) else { return nil }
-        return try await MessagePairing.resolve(
-            primary: primary, primaryIDs: state.primaryIndex.gmailIDs(for:),
-            secondaryMatches: mailboxes.secondary.exactMatches(for:)
-        )
     }
 }
