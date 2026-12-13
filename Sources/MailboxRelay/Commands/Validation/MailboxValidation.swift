@@ -65,18 +65,64 @@ struct MailboxValidation {
         }
     }
 
+    private static func validationHistory(_ primary: GmailClient, plan: Plan) async throws -> PrimaryHistoryBatch {
+        do {
+            return try await primary.primaryHistory(after: plan.startHistoryId)
+        } catch is GmailHistoryExpired {
+            throw RelayFailure("Validation history expired. Capture a new validation checkpoint and repeat the known actions.")
+        }
+    }
+
+    static func diagnoseTransitions(configuration: RelayConfiguration, configPath: String, planPath: String) async throws {
+        let plan = try Plan.load(from: planPath)
+        let mailboxes = try await GmailAccess.verify(configuration: configuration, inventoryConfigPath: configPath)
+        guard let sample = plan.samples[DeliveryPath.forwarded.rawValue],
+              let identity = MessageIdentity(headerValue: sample.primaryMessageID),
+              let cache = mailboxes.primary.inventoryCache else {
+            throw RelayFailure("Missing forwarded Primary sample.")
+        }
+        let id = try cache.primarySampleID(for: identity)
+        guard let message = try await mailboxes.primary.messageMetadata(id: id),
+              case .valid(let header) = message.identityHeader, header == identity else {
+            throw RelayFailure("Could not verify the cached forwarded Primary sample.")
+        }
+        let batch = try await validationHistory(mailboxes.primary, plan: plan)
+        guard let end = UInt64(batch.checkpoint), let observed = UInt64(mailboxes.primaryProfile.historyId),
+              end >= observed else {
+            throw RelayFailure("Incomplete Primary history for the diagnostic.")
+        }
+        let (changedMembership, transitions) = forwardedChanges(batch, forwarded: id)
+        guard !changedMembership, transitions == ["read", "unread"] else {
+            throw RelayFailure("Expected exactly read → unread on the existing forwarded Primary sample.")
+        }
+        print("Primary history diagnostic only. Observed read → unread. Full validation is still required.")
+    }
+
+    private static func forwardedChanges(_ batch: PrimaryHistoryBatch, forwarded: String?) -> (Bool, [String]) {
+        var changedMembership = false
+        var transitions: [String] = []
+        for change in batch.changes {
+            switch change {
+                case .delivered(let id) where id == forwarded, .deleted(let id) where id == forwarded:
+                    changedMembership = true
+
+                case .readStatus(let id, let isUnread) where id == forwarded:
+                    transitions.append(isUnread ? "unread" : "read")
+
+                default:
+                    break
+            }
+        }
+        return (changedMembership, transitions)
+    }
+
     static func run(configuration: RelayConfiguration, configPath: String, planPath: String) async throws {
         let deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
         let plan = try Plan.load(from: planPath)
         let reconnectEvidence = try RelayState.readStatus(configuration: configuration, configPath: configPath).reconnectEvidence
         let mailboxes = try await GmailAccess.verify(configuration: configuration, inventoryConfigPath: configPath)
         // Bound the history read before inventorying. Never use the persisted poll checkpoint or queue.
-        let batch: PrimaryHistoryBatch
-        do {
-            batch = try await mailboxes.primary.primaryHistory(after: plan.startHistoryId)
-        } catch is GmailHistoryExpired {
-            throw RelayFailure("Validation history expired. Capture a new validation checkpoint and repeat the known actions.")
-        }
+        let batch = try await validationHistory(mailboxes.primary, plan: plan)
 
         // Take one exact-header inventory per mailbox, including Spam and Trash.
         // Reuse the Secondary snapshot for the samples and the mismatch preview.
@@ -112,20 +158,7 @@ struct MailboxValidation {
             matches[path] = match
             if path == DeliveryPath.forwarded.rawValue { forwarded = primaryID }
         }
-        var changedMembership = false
-        var transitions: [String] = []
-        for change in batch.changes {
-            switch change {
-                case .delivered(let id) where id == forwarded, .deleted(let id) where id == forwarded:
-                    changedMembership = true
-
-                case .readStatus(let id, let isUnread) where id == forwarded:
-                    transitions.append(isUnread ? "unread" : "read")
-
-                default:
-                    break
-            }
-        }
+        let (changedMembership, transitions) = forwardedChanges(batch, forwarded: forwarded)
         let preview = try await PreviewReport.build(inventory: inventory, index: index) { identity in
             secondaryByIdentity[identity.value] ?? []
         }

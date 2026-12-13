@@ -207,6 +207,21 @@ the private relay directory.
 $relay --config "$config" validate-mailboxes "$relay_dir/validation-plan.json"
 ```
 
+If a previous scan finished listing Primary but validation stopped during
+refresh, you can check the forwarded sample separately with the same plan.
+
+```fish
+$relay --config "$config" diagnose-transitions "$relay_dir/validation-plan.json"
+```
+
+This read-only diagnostic looks up the forwarded header in the local Primary
+inventory for the current deployment and grants. It checks the Gmail ID
+against current metadata and reads history from the plan checkpoint. It
+requires exactly one cached match and exactly the read → unread sequence on
+an existing message. It skips mailbox scans and cannot establish current
+uniqueness, verify pairing, or produce activation evidence. Rerun
+`validate-mailboxes` for the full report.
+
 The validator scans both mailboxes in parallel. Each account spaces live
 reads at least 250 ms apart and backs off independently. Progress appears
 on stderr at the start, every 30 seconds and when each scan finishes.

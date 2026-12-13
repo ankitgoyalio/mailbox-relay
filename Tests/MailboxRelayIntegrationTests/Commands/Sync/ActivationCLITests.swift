@@ -86,8 +86,11 @@ extension CLIIntegrationTests {
                     if request.path == messagesPath, request.query["pageToken"] == ["1"] {
                         switch fault {
                             case "empty": return GmailResponse(200, [:])
+
                             case "error": return GmailResponse(400)
+
                             case "repeated": return GmailResponse(200, ["messages": [["id": "x"]], "nextPageToken": "1"])
+
                             default: break
                         }
                     }
@@ -100,9 +103,13 @@ extension CLIIntegrationTests {
             let pages = mailbox.primaryPages
             switch fault {
                 case "listed": mailbox.primaryPages[1].append("p-existing")
+
                 case "truncated": mailbox.primaryPages = [["p-unread"]]
+
                 case "duplicate": mailbox.primaryPages[1].append("p-unread")
+
                 case "unreadable": mailbox.primaryPages[1].append("unknown")
+
                 default: break
             }
             failing = true
@@ -183,6 +190,74 @@ extension CLIIntegrationTests {
             mailbox.history[HistoryPage("105")] = GmailResponse(200, ["historyId": "105"])
             try #expect(relay.success("sync").contains("Skipped updates: 1"))
             #expect(!server.requests.contains { $0.method == "POST" })
+        }
+
+        @Test
+        func diagnoseTransitionsUsesBoundSampleWithoutScanningOrProducingEvidence() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            _ = try mailboxEvidence(relay)
+            loseChangedMessage(mailbox)
+            mailbox.history[HistoryPage("90")] = GmailResponse(200, ["historyId": "110", "history": [
+                ["id": "91", "labelsRemoved": [label("p-forwarded", "UNREAD")]],
+                ["id": "95", "labelsAdded": [label("p-forwarded", "UNREAD")]],
+                ["id": "110", "messages": [["id": "p-existing"]]]
+            ]])
+            let plan = relay.scratch.file("plan.json")
+            server.clearRequests()
+            let output = try relay.success("diagnose-transitions", plan.path)
+            #expect(output.contains("read → unread"))
+            #expect(!output.contains("forwarded@example.test"))
+            #expect(!output.contains("p-forwarded"))
+            #expect(server.requests.allSatisfy { $0.method == "GET" && $0.path != messagesPath })
+            #expect(server.requests.contains { $0.path == messagesPath + "/p-forwarded" && $0.token == primaryToken })
+            #expect(server.requests.contains { $0.path == historyPath && $0.query["startHistoryId"] == ["90"] })
+            let diagnostic = relay.scratch.file("diagnostic.txt")
+            try Data(output.utf8).write(to: diagnostic)
+            try #expect(relay.run("activate", "--approve", "--fixture-evidence", diagnostic.path).status != 0)
+            try #expect(relay.success("status").contains("Checkpoint: none"))
+        }
+
+        @Test(arguments: ["stale", "expired", "delivery", "extra", "header", "duplicate", "grant"])
+        func diagnoseTransitionsRejectsUnverifiedSamplesOrHistory(fault: String) throws {
+            let mailbox = ActivationMailbox()
+            if fault == "duplicate" {
+                mailbox.primary["extra"] = message("extra", "<forwarded@example.test>", "TRASH")
+                mailbox.primaryPages[0].append("extra")
+            }
+            let server = try FakeGmail(mailbox.response(to:))
+            var configuration = RelayConfiguration(server.baseURL)
+            let relay = try RelayCLI(configuration)
+            let plan = relay.scratch.file("plan.json")
+            try writePlan(to: plan)
+            _ = try relay.run("validate-mailboxes", plan.path)
+            switch fault {
+                case "stale": mailbox.currentHistoryID = "115"
+
+                case "expired": mailbox.history[HistoryPage("90")] = GmailResponse(404)
+
+                case "header": mailbox.primary["p-forwarded"] = message("p-forwarded", "<other@example.test>")
+
+                case "grant":
+                    configuration.fixture?["primary"] = ["accessToken": "renewed", "scopes": [scopePrefix + "gmail.metadata"]]
+                    try configuration.write(to: relay.config)
+
+                case "delivery", "extra":
+                    let event = fault == "delivery" ? "messagesAdded" : "labelsRemoved"
+                    mailbox.history[HistoryPage("90")] = GmailResponse(200, ["historyId": "100", "history": [
+                        ["id": "91", event: [label("p-forwarded", "UNREAD")]],
+                        ["id": "92", "labelsRemoved": [label("p-forwarded", "UNREAD")]],
+                        ["id": "95", "labelsAdded": [label("p-forwarded", "UNREAD")]]
+                    ]])
+
+                default: break
+            }
+            server.clearRequests()
+            let result = try relay.run("diagnose-transitions", plan.path)
+            #expect(result.status != 0)
+            #expect(result.stdout.isEmpty)
+            #expect(server.requests.allSatisfy { $0.method == "GET" && $0.path != messagesPath })
         }
 
         @Test

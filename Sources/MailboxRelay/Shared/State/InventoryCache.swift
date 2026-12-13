@@ -22,6 +22,29 @@ struct InventoryCache: Sendable {
         binding = sha256(Data(fields.joined(separator: "\0").utf8))
     }
 
+    // A cached ID is a hint for a live metadata check, never proof of current uniqueness.
+    func primarySampleID(for identity: MessageIdentity) throws -> String {
+        let file = path + "." + MailboxRole.primary.rawValue + ".inventory"
+        let lock = try RelayState.openPrivateFile(file + ".lock", readOnly: true)
+        defer { close(lock) }
+        try RelayState.acquireLock(lock, wait: false)
+        let descriptor = try RelayState.openPrivateFile(file, readOnly: true)
+        defer { close(descriptor) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o077 == 0 else {
+            throw RelayFailure("Mailbox inventory requires private storage.")
+        }
+        let db = try SQLiteDatabase(path: file, readOnly: true)
+        let ids = try db.query("""
+            SELECT id FROM messages WHERE identity = ?
+            AND EXISTS (SELECT 1 FROM scan WHERE binding = ? AND token IS NULL) LIMIT 2
+            """, [identity.value, binding + MailboxRole.primary.rawValue]) { $0.text(0) }
+        guard ids.count == 1, let id = ids[0], !id.isEmpty else {
+            throw RelayFailure("Expected one forwarded sample in the bound Primary inventory.")
+        }
+        return id
+    }
+
     func load(
         client: GmailClient, matching identity: MessageIdentity? = nil,
         progress: InventoryProgress? = nil

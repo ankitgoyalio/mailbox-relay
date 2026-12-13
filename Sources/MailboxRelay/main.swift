@@ -14,6 +14,7 @@ let usage = """
            \(RelayBuild.command) enroll-login\(clientArguments) [--callback-port PORT]
            \(RelayBuild.command) --config PATH <verify-auth|verify-deployment|validation-checkpoint|preview|poll|apply|sync|status|recovery-report>
            \(RelayBuild.command) --config PATH validate-mailboxes PLAN
+           \(RelayBuild.command) --config PATH diagnose-transitions PLAN
            \(RelayBuild.command) --config PATH activate --approve [--fixture-evidence REPORT]
            \(RelayBuild.command) --config PATH recover --approve
     """
@@ -28,6 +29,7 @@ private enum CLICommand: String {
     case verifyAuth = "verify-auth"
     case verifyDeployment = "verify-deployment"
     case validationCheckpoint = "validation-checkpoint"
+    case diagnoseTransitions = "diagnose-transitions"
     case validateMailboxes = "validate-mailboxes"
     case preview, poll, apply, sync, status
     case recoveryReport = "recovery-report"
@@ -52,7 +54,7 @@ private enum CLICommand: String {
                 valid = arguments == ["activate", "--approve"]
                     || (arguments.count == 4 && Array(arguments.prefix(3)) == ["activate", "--approve", "--fixture-evidence"])
 
-            case .validateMailboxes:
+            case .validateMailboxes, .diagnoseTransitions:
                 valid = arguments.count == 2
 
             case .verifyAuth, .verifyDeployment, .validationCheckpoint, .preview, .poll, .apply, .sync, .status, .recoveryReport:
@@ -184,7 +186,7 @@ do {
     // Load configuration only after locking so a waiter sees a completed uninstall.
     var directory: Int32 = -1
     defer { if directory >= 0 { close(directory) } }
-    if command == .validateMailboxes || command == .preview {
+    if [.validateMailboxes, .diagnoseTransitions, .preview].contains(command) {
         let parent = URL(fileURLWithPath: path).deletingLastPathComponent()
         directory = open(parent.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_SHLOCK)
         guard directory >= 0 else { throw RelayFailure("Could not lock the relay configuration directory.") }
@@ -194,7 +196,7 @@ do {
     let log = OperationalLog(configuration: configuration, configPath: path)
     if configuration.fixture != nil || path == LoginDeployment.configPath { try log.rotate() }
     // These read-only commands do not otherwise need a deployment stamp.
-    if [.verifyAuth, .preview, .validationCheckpoint, .recoveryReport].contains(command) {
+    if [.verifyAuth, .diagnoseTransitions, .preview, .validationCheckpoint, .recoveryReport].contains(command) {
         _ = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: path)
     }
     switch command {
@@ -203,6 +205,9 @@ do {
 
         case .validationCheckpoint:
             try await AuthValidation.printCheckpoint(configuration: configuration)
+
+        case .diagnoseTransitions:
+            try await MailboxValidation.diagnoseTransitions(configuration: configuration, configPath: path, planPath: arguments[1])
 
         case .validateMailboxes:
             try await MailboxValidation.run(configuration: configuration, configPath: path, planPath: arguments[1])
