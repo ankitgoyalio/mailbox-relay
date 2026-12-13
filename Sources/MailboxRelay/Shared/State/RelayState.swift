@@ -630,8 +630,19 @@ struct RelayState {
         }
     }
 
+    func claimIndexingNotice(_ event: String) throws -> Bool {
+        try database.execute("CREATE TABLE IF NOT EXISTS indexing_notices (event TEXT PRIMARY KEY)")
+        return try !database.query("INSERT OR IGNORE INTO indexing_notices VALUES (?) RETURNING event", [event]) { _ in true }.isEmpty
+    }
+
+    // Successful authentication resolves access failures, but a scan may still be blocked.
+    func clearVerificationNotices() throws {
+        guard try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'indexing_notices'", decode: { _ in true }).isEmpty else { return }
+        try database.execute("DELETE FROM indexing_notices WHERE event LIKE 'verify:%'")
+    }
+
     func finishIndexing() throws {
-        try database.execute("DROP TABLE IF EXISTS relay_indexing")
+        try database.execute("DROP TABLE IF EXISTS relay_indexing; DROP TABLE IF EXISTS indexing_notices")
     }
 
     func initialCheckpoint() throws -> String {

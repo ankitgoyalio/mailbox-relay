@@ -22,7 +22,7 @@ def build_notifications(environment, output):
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     command = ["swiftc", "-O", "-o", contents / "MacOS" / info["CFBundleExecutable"],
                root / "Deployment/NotificationApp.swift",
-               root / "Sources/MailboxRelay/Shared/Deployment/ReconnectNotice.swift"]
+               root / "Sources/MailboxRelay/Shared/Deployment/RelayNotice.swift"]
     if environment == "production":
         command.append("-DMBRELAY_PRODUCTION")
     subprocess.run(command, check=True)
