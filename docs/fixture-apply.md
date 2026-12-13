@@ -1,6 +1,6 @@
 # Apply Pending updates in a Gmail fixture
 
-Run `mailbox-relay --config PATH apply` with a fixture configuration pointing
+Run `mbrelay --config PATH apply` with a fixture configuration pointing
 at a loopback HTTP origin. Apply verifies both grants, brings Primary mailbox
 history intake current, and drains Pending updates while holding the same
 exclusive state lock. A History gap pauses apply and preserves the queue.
@@ -20,7 +20,7 @@ error leaves the update pending. Once a match is found in time, a failed
 write can be retried after the deadline. Each retry checks the pair again. Another eligible Primary change starts a new
 lookup window.
 
-Run `mailbox-relay --config PATH status` to see the current pending count and
+Run `mbrelay --config PATH status` to see the current pending count and
 the cumulative skipped and unmatched counts. Fixture tests can set the
 optional `fixture.now` ISO 8601 timestamp for deterministic apply timing.
 Live Gmail apply is disabled.

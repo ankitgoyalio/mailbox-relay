@@ -61,9 +61,13 @@ struct FixtureConfiguration: Decodable, GmailGrantProvider {
     let primary: GmailGrant?
     let secondary: GmailGrant?
     let now: Date?
+    #if DEBUG && !MBRELAY_CONFIGURED
+    let inventoryDeployment: DeploymentStamp?
+    let refresh: Bool
+    #endif
 
     private enum CodingKeys: String, CodingKey {
-        case baseURL, primary, secondary, now
+        case baseURL, primary, secondary, now, refresh, inventoryDeployment
     }
 
     init(from decoder: any Decoder) throws {
@@ -80,6 +84,10 @@ struct FixtureConfiguration: Decodable, GmailGrantProvider {
             throw RelayFailure("Fixture Gmail baseURL must be a loopback HTTP origin with an explicit port (127.0.0.1 or [::1]).")
         }
         self.baseURL = baseURL
+        #if DEBUG && !MBRELAY_CONFIGURED
+        inventoryDeployment = try values.decodeIfPresent(DeploymentStamp.self, forKey: .inventoryDeployment)
+        refresh = try values.decodeIfPresent(Bool.self, forKey: .refresh) ?? false
+        #endif
         primary = try values.decodeIfPresent(GmailGrant.self, forKey: .primary)
         secondary = try values.decodeIfPresent(GmailGrant.self, forKey: .secondary)
         if let value = try values.decodeIfPresent(String.self, forKey: .now) {
@@ -112,10 +120,11 @@ struct RelayConfiguration: Decodable, Sendable {
     let fixture: FixtureConfiguration?
     let statePath: String?
     let runAtLogin: Bool?
+    let environment: String?
     private(set) var sourceFingerprint: String? = nil
 
     private enum CodingKeys: String, CodingKey {
-        case primaryEmail, secondaryEmail, fixture, statePath, runAtLogin
+        case primaryEmail, secondaryEmail, fixture, statePath, runAtLogin, environment
     }
 
     func email(for role: MailboxRole) -> String {
@@ -127,9 +136,14 @@ struct RelayConfiguration: Decodable, Sendable {
     }
 
     static func load(from path: String) throws -> Self {
+        let url = URL(fileURLWithPath: path)
+        let installed = path == LoginDeployment.configPath
+        guard installed || !LoginDeployment.isInstalledPath(url) else {
+            throw RelayFailure("Choose the installed Homebrew configuration for this environment.")
+        }
         let data: Data
         do {
-            data = try Data(contentsOf: URL(fileURLWithPath: path))
+            data = try installed ? LoginDeployment.readPrivateFile(path) : Data(contentsOf: url)
         } catch {
             throw RelayFailure("Could not read the configuration file. Check its path and permissions.")
         }
@@ -143,6 +157,15 @@ struct RelayConfiguration: Decodable, Sendable {
             throw RelayFailure("Invalid configuration. Check primaryEmail, secondaryEmail, statePath, and the fixture grant fields.")
         }
 
+        if installed {
+            guard configuration.fixture == nil else {
+                throw RelayFailure("The installed deployment configuration requires live Gmail.")
+            }
+            try LoginDeployment.requireConfiguration(configuration, path: path)
+        }
+        if let environment = configuration.environment, environment != RelayBuild.environment {
+            throw RelayFailure("This configuration belongs to a different relay environment.")
+        }
         try validateMailboxAddresses(primary: configuration.primaryEmail, secondary: configuration.secondaryEmail)
 
         if let path = configuration.statePath, path.isEmpty || path.utf8.contains(0) {

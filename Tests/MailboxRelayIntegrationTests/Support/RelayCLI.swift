@@ -48,6 +48,7 @@ struct RelayConfiguration {
     var secondaryMailbox = secondaryEmail
     var fixture: JSONObject?
     var statePath: String?
+    var environment: String?
 
     init(_ baseURL: String) {
         fixture = [
@@ -61,6 +62,7 @@ struct RelayConfiguration {
         var config: JSONObject = ["primaryEmail": primaryEmail, "secondaryEmail": secondaryMailbox]
         config["fixture"] = fixture
         config["statePath"] = statePath
+        config["environment"] = environment
         try writeJSON(config, to: url)
     }
 }
@@ -90,10 +92,11 @@ final class RelayProcess {
         directory: URL? = nil,
         input: String = "",
         environment: [String: String]? = nil,
+        executable: URL? = nil,
         terminal: FileHandle? = nil
     ) throws {
         scratch = try ScratchDirectory()
-        process.executableURL = try Self.executable()
+        process.executableURL = try executable ?? Self.executable()
         process.arguments = arguments
         process.currentDirectoryURL = directory
         process.environment = environment
@@ -125,7 +128,7 @@ final class RelayProcess {
     func wait(seconds: Double = 10) throws -> CLIResult {
         guard hasExited(within: seconds) else {
             stop()
-            throw IntegrationError("mailbox-relay timed out: \(process.arguments ?? [])")
+            throw IntegrationError("mbrelay timed out: \(process.arguments ?? [])")
         }
         let status =
             process.terminationReason == .uncaughtSignal
@@ -139,13 +142,15 @@ final class RelayProcess {
         return try FileHandle(forWritingTo: url)
     }
 
+    func stderrSoFar() throws -> String { try readOutput("stderr") }
+
     private func readOutput(_ name: String) throws -> String {
         let url = scratch.file(name)
         return FileManager.default.fileExists(atPath: url.path)
             ? try String(contentsOf: url, encoding: .utf8) : ""
     }
 
-    private static func executable() throws -> URL {
+    static func executable() throws -> URL {
         if let override = ProcessInfo.processInfo.environment["MAILBOX_RELAY_BIN"] {
             return URL(fileURLWithPath: override).absoluteURL
         }
@@ -153,11 +158,11 @@ final class RelayProcess {
         let bundle = Bundle(for: IntegrationTestBundle.self)
         var directory = bundle.bundleURL.deletingLastPathComponent()
         while directory.path != "/" {
-            let binary = directory.appendingPathComponent("mailbox-relay")
+            let binary = directory.appendingPathComponent("mbrelay")
             if FileManager.default.isExecutableFile(atPath: binary.path) { return binary }
             directory.deleteLastPathComponent()
         }
-        throw IntegrationError("Couldn't locate the mailbox-relay executable alongside the Swift test runner.")
+        throw IntegrationError("Couldn't locate the mbrelay executable alongside the Swift test runner.")
     }
 }
 

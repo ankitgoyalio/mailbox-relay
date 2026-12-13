@@ -7,6 +7,7 @@ enum Poll {
         }
         let deployment = try DeploymentStamp.captureIfLive(configuration: configuration, configPath: configPath)
         try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
+            try state.requireRenewedApproval()
             if deployment != nil, try state.activation() != nil {
                 throw RelayFailure("Live poll is available before activation. After activation, the scheduled sync handles intake.")
             }

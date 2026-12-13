@@ -35,7 +35,22 @@ struct PreviewReport {
     static func build(
         inventory: [GmailMessageMetadata], index: PrimaryIdentityIndex, secondary: GmailClient
     ) async throws -> Self {
-        try await build(inventory: inventory, index: index, secondaryMatches: secondary.exactMatches(for:))
+        // A single unusual identity already requires a whole-mailbox scan.
+        // Share that snapshot across the concurrent, read-only preview lookups.
+        let needsInventory = try inventory.contains { message in
+            guard !message.isInSpamOrTrash, case .valid(let identity) = message.identityHeader,
+                  identity.gmailSearch == nil else { return false }
+            return try index.gmailIDs(for: identity) == [message.id]
+        }
+        if needsInventory {
+            let matches = try await secondary.mailboxInventory().reduce(into: [String: [GmailMessageMetadata]]()) { index, message in
+                if case .valid(let identity) = message.identityHeader {
+                    index[identity.value, default: []].append(message)
+                }
+            }
+            return try await build(inventory: inventory, index: index) { matches[$0.value] ?? [] }
+        }
+        return try await build(inventory: inventory, index: index, secondaryMatches: secondary.exactMatches(for:))
     }
 
     static func build(

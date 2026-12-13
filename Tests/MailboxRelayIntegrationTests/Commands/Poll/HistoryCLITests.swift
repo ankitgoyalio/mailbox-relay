@@ -281,7 +281,7 @@ extension CLIIntegrationTests {
                 for command in ["status", "poll"] {
                     let result = try relay.run(command)
                     #expect(result.status != 0)
-                    #expect(result.stderr.contains("different mailbox pair or Gmail environment"))
+                    #expect(result.stderr.contains(changed.fixture == nil ? "installed Homebrew configuration" : "different mailbox pair or Gmail environment"))
                 }
                 #expect(server.requests.isEmpty)
             }
