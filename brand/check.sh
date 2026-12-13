@@ -30,4 +30,6 @@ for size in 16 32 128 256 512; do
 done
 
 grep -F 'src="brand/github.png"' ../README.md
+# The README heading contains literal Markdown backticks.
+# shellcheck disable=SC2016
 grep -E '^# Mailbox Relay .*`mbrelay`' ../README.md

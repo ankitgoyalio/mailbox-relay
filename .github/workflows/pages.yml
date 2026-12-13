@@ -2,10 +2,10 @@ name: Mailbox Relay website
 
 on:
   pull_request:
-    paths: ['website/**', 'brand/**', '.github/workflows/pages.yml']
+    paths: ['Makefile', 'website/**', 'brand/**', '.github/workflows/pages.yml']
   push:
     branches: [main]
-    paths: ['website/**', 'brand/**', '.github/workflows/pages.yml']
+    paths: ['Makefile', 'website/**', 'brand/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -14,17 +14,16 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: site-build-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build and test the public files
-        run: |
-          python3 website/build.py
-          python3 website/check.py
-          python3 -m venv .build/site-env
-          .build/site-env/bin/pip install playwright==1.66.0
-          .build/site-env/bin/python website/test_site.py
+        run: make website
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:

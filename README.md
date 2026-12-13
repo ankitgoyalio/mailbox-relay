@@ -32,16 +32,8 @@ to sign and install a configured build.
 [Renewing approval](docs/deployment-validation.md#renew-approval) preserves
 your checkpoint and pending work.
 
-## Formatting
+## Development
 
-Use [SwiftFormat 0.64.8](https://github.com/nicklockwood/SwiftFormat/releases/tag/0.64.8)
-to match the pull request check. Run these commands from the repository root
-with `swiftformat` on your PATH.
-
-```sh
-# Apply formatting
-swiftformat Package.swift Sources Tests Deployment
-
-# Check formatting
-swiftformat --lint Package.swift Sources Tests Deployment
-```
+Run `make check` on macOS to run the full local suite with dummy accounts.
+Use `make test` for Swift tests and `make format` to apply SwiftFormat.
+See [Contributing](CONTRIBUTING.md) for prerequisites and individual checks.

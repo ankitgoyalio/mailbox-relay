@@ -1,15 +1,10 @@
 # Mailbox Relay website
 
 Run from the repository root with Python 3 and Google Chrome installed.
-Only the browser tests need Playwright. The build replaces `.build/pages`.
-
-```sh
-python3 website/build.py
-python3 website/check.py
-python3 -m venv .build/site-env
-.build/site-env/bin/pip install playwright==1.66.0
-.build/site-env/bin/python website/test_site.py
-```
+Use `make website` to rebuild `.build/pages` and run both static and browser
+checks. The Makefile installs Playwright in a local virtual environment.
+For static checks alone, run `python3 website/build.py` followed by
+`python3 website/check.py`.
 
 ## Publish after domain verification
 
