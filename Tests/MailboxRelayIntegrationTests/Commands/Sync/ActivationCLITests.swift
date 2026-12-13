@@ -7,6 +7,32 @@ extension CLIIntegrationTests {
     struct ActivationCLITests {
         #if DEBUG && !MBRELAY_CONFIGURED
         @Test
+        func loginScanDetectsExpiredSetupHistoryEvenWithCurrentInventories() throws {
+            let mailbox = ActivationMailbox()
+            var enrolling = true
+            let server = try FakeGmail { request in
+                if enrolling {
+                    if request.path == profilePath, request.token == primaryToken {
+                        return GmailResponse(200, ["emailAddress": primaryEmail, "historyId": "90"])
+                    }
+                    return consent(request)
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("setup")
+            enrolling = false
+            server.clearRequests()
+            mailbox.history[HistoryPage("90")] = GmailResponse(404)
+            try #expect(relay.run("sync").stderr.contains("recovery-report"))
+            try #expect(relay.success("sync").contains("Health: History gap"))
+            try #expect(relay.success("recovery-report").contains("Checkpoint: 90"))
+            try relay.success("recover", "--approve")
+            try #expect(relay.success("sync").contains("Activation: inactive"))
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
+        @Test
         func loginAfterWorkerTerminationResumesTheNextPageOnlyOnce() throws {
             let mailbox = ActivationMailbox()
             mailbox.primaryPages = [["p-existing"], mailbox.primary.keys.filter { $0 != "p-existing" }]
