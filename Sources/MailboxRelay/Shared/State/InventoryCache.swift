@@ -123,9 +123,9 @@ struct InventoryCache: Sendable {
         metrics.resumed = token != nil
         metrics.reused = reused
         metrics.indexed = reused
-        await progress?(reused, reused)
         let needsScan = token != nil || saved == nil
         if needsScan {
+            await progress?(reused, reused, .scanning)
             repeat {
                 let page: (messages: [GmailMessageMetadata], nextPageToken: String?)
                 do {
@@ -148,9 +148,10 @@ struct InventoryCache: Sendable {
                     try db.run("INSERT INTO scan VALUES (?, ?, ?)", [key, history, token])
                 }
                 metrics.indexed = try count(db)
-                await progress?(metrics.indexed, reused)
+                if token != nil { await progress?(metrics.indexed, reused, .scanning) }
             } while token != nil
         }
+        await progress?(metrics.indexed, reused, .refresh)
         metrics.completed = true
         metrics.write(to: phaseLog, role: client.role)
         metrics = IndexingMetrics(phase: "refresh")
@@ -163,6 +164,7 @@ struct InventoryCache: Sendable {
         let messages = try db.query(sql, identity.map { [$0.value] } ?? []) { row in
             try JSONDecoder().decode(GmailMessageMetadata.self, from: Data((row.text(0) ?? "").utf8))
         }
+        await progress?(messages.count, reused, .complete)
         metrics.completed = true
         return messages
     }

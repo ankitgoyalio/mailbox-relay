@@ -196,7 +196,16 @@ enum ScheduledSync {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 _ = try await mapGmailReads([mailboxes.primary, mailboxes.secondary]) { client in
-                    _ = try await client.mailboxInventory()
+                    let start = ContinuousClock.now
+                    let profile = client.role == .primary ? mailboxes.primaryProfile : mailboxes.secondaryProfile
+                    _ = try await client.mailboxInventory { indexed, reused, phase in
+                        let snapshot = IndexingProgress(
+                            phase: phase, indexed: indexed, reused: reused, total: profile.messagesTotal, elapsed: ContinuousClock.now - start
+                        )
+                        try? await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, _ in
+                            try state?.recordProgress(snapshot, role: client.role, id: id)
+                        }
+                    }
                 }
             }
             group.addTask {

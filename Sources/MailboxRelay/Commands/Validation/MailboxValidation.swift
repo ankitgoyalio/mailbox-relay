@@ -137,6 +137,7 @@ struct MailboxValidation {
         let mailboxes = try await GmailAccess.verify(configuration: configuration, inventoryConfigPath: configPath)
         try await RelayState.withExclusiveAccess(configuration: configuration, configPath: configPath) { state in
             try state.beginInitialIndexing(at: mailboxes.primaryProfile.historyId)
+            try state.recordValidationForStatus(passed: false)
         }
         // Bound the history read before inventorying. Never use the persisted poll checkpoint or queue.
         let batch = try await validationHistory(mailboxes.primary, plan: plan)
@@ -195,6 +196,9 @@ struct MailboxValidation {
             passed: passed
         ))
         guard passed else { throw RelayFailure("Mailbox validation did not pass. Review the reported results before activation.") }
+        try await RelayState.withStateLock(configuration: configuration, configPath: configPath) { state, _ in
+            try state?.recordValidationForStatus(passed: true)
+        }
     }
 
     private static func check(

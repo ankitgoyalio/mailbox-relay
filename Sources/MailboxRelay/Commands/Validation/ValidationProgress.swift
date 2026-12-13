@@ -3,7 +3,7 @@
 import Foundation
 
 // Both counts are cumulative. Indexed includes messages restored from the cache.
-typealias InventoryProgress = @Sendable (_ indexed: Int, _ reused: Int) async -> Void
+typealias InventoryProgress = @Sendable (_ indexed: Int, _ reused: Int, _ phase: IndexingProgress.Phase) async -> Void
 
 actor ValidationProgress {
     private let role: MailboxRole
@@ -23,7 +23,7 @@ actor ValidationProgress {
         do {
             // The scoped child stops on success, error or cancellation, even during backoff.
             async let _: Void = heartbeat(interval: interval)
-            messages = try await client.mailboxInventory { indexed, reused in
+            messages = try await client.mailboxInventory { indexed, reused, _ in
                 await self.update(indexed: indexed, reused: reused)
             }
         }

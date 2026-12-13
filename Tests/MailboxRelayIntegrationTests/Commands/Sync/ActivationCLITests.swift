@@ -24,6 +24,11 @@ extension CLIIntegrationTests {
             try relay.success("setup")
             let worker = try relay.start(["sync"])
             try #require(blocked.wait(3))
+            let status = try relay.success("status")
+            #expect(status.contains("Primary: scanning, 1 indexed, 0 reused, estimated total unknown"))
+            #expect(status.contains("new msg/s, ETA unknown"))
+            #expect(!status.contains("p-existing"))
+            #expect(!status.contains("@example.test"))
             server.clearRequests()
             try #expect(relay.run("sync").stderr.contains("busy"))
             #expect(!server.requests.contains { $0.token == primaryToken })
@@ -34,6 +39,50 @@ extension CLIIntegrationTests {
             let pages = server.requests.filter { $0.token == primaryToken && $0.path == messagesPath }
             #expect(pages.count == 1)
             #expect(pages.first?.query["pageToken"] != nil)
+        }
+
+        @Test(arguments: [1, 5])
+        func statusShowsIndependentScansAndFinalRefresh(total: Int) throws {
+            let mailbox = ActivationMailbox()
+            mailbox.primaryPages = [["p-existing"], mailbox.primary.keys.filter { $0 != "p-existing" }]
+            let nextPage = TestSignal(), resume = TestSignal(), refreshing = TestSignal(), finish = TestSignal()
+            defer { resume.signal(); finish.signal() }
+            let server = try FakeGmail { request in
+                if !request.path.hasPrefix("/gmail/") { return consent(request) }
+                if request.token == primaryToken {
+                    if request.path == profilePath {
+                        if nextPage.isSet {
+                            refreshing.signal()
+                            _ = finish.wait(6)
+                        }
+                        return GmailResponse(200, ["emailAddress": primaryEmail, "historyId": "100", "messagesTotal": total])
+                    }
+                    if request.path == messagesPath, request.query["pageToken"] != nil {
+                        nextPage.signal()
+                        _ = resume.wait(6)
+                    }
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("setup")
+            let worker = try relay.start(["sync"])
+            try #require(nextPage.wait(3))
+            var status = try relay.success("status")
+            let deadline = ContinuousClock.now + .seconds(2)
+            while !status.contains("Secondary: complete"), ContinuousClock.now < deadline {
+                Thread.sleep(forTimeInterval: 0.05)
+                status = try relay.success("status")
+            }
+            let primary = try #require(status.split(separator: "\n").first { $0.hasPrefix("Primary:") })
+            #expect(primary.contains("scanning, 1 indexed, 0 reused, estimated total \(total)"))
+            #expect(primary.contains(total == 1 ? "ETA unknown" : "ETA ~"))
+            #expect(status.contains("Secondary: complete, 6 indexed, 0 reused, estimated total unknown"))
+            resume.signal()
+            try #require(refreshing.wait(3))
+            try #expect(relay.success("status").contains("Primary: final refresh, 5 indexed"))
+            finish.signal()
+            _ = try worker.wait().successful()
         }
 
         @Test
@@ -67,6 +116,7 @@ extension CLIIntegrationTests {
         func loginServiceResumesSetupAfterTerminalExitAndNetworkRecovery() throws {
             let mailbox = ActivationMailbox()
             mailbox.primaryPages = [["p-existing"], mailbox.primary.keys.filter { $0 != "p-existing" }]
+            let secondaryListed = TestSignal(), secondaryRefreshing = TestSignal()
             var enrolling = true
             var offline = true
             let server = try FakeGmail { request in
@@ -76,7 +126,13 @@ extension CLIIntegrationTests {
                     }
                     return consent(request)
                 }
+                if request.token == secondaryToken {
+                    if request.path == messagesPath { secondaryListed.signal() }
+                    if request.path == profilePath, secondaryListed.isSet { secondaryRefreshing.signal() }
+                }
                 if offline, request.token == primaryToken, request.path == messagesPath, request.query["pageToken"] != nil {
+                    // Let Secondary commit its page before interrupting Primary.
+                    secondaryRefreshing.wait(3)
                     return GmailResponse(503)
                 }
                 return mailbox.response(to: request)
@@ -87,6 +143,8 @@ extension CLIIntegrationTests {
             try #expect(relay.run("sync").status != 0)
             #expect(server.requests.contains { $0.path == messagesPath && $0.token == secondaryToken })
             #expect(server.requests.contains { $0.path == messagesPath + "/p-existing" })
+            let paused = try relay.success("status")
+            #expect(paused.contains("Primary: scanning, 1 indexed, 0 reused"))
             offline = false
             server.clearRequests()
             try #expect(relay.success("sync").contains("Activation: inactive"))
@@ -95,10 +153,16 @@ extension CLIIntegrationTests {
             server.clearRequests()
             try relay.success("sync")
             #expect(server.requests.allSatisfy { $0.path == profilePath })
+            let indexed = try relay.success("status")
+            #expect(indexed.contains("Primary: complete, 5 indexed, 1 reused"))
+            #expect(indexed.contains("Secondary: complete, 6 indexed, 6 reused, estimated total unknown, 0.00 new msg/s"))
+            #expect(indexed.contains("Sync: paused pending validation and approval"))
             let evidence = try mailboxEvidence(relay)
+            try #expect(relay.success("status").contains("Sync: paused pending approval"))
             #expect(!server.requests.contains { $0.path == messagesPath })
             let approved = try relay.success("activate", "--approve", "--fixture-evidence", evidence.path)
             #expect(approved.contains("Checkpoint: 90"))
+            try #expect(relay.success("status").contains("Sync: active"))
         }
 
         @Test

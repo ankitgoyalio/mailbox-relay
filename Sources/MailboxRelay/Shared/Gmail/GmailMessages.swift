@@ -245,7 +245,7 @@ extension GmailClient {
             if concurrent {
                 let fetched = try await mapGmailReads(ids) { try await messageMetadata(id: $0) }
                 messages.append(contentsOf: fetched.compactMap { $0 })
-                await progress?(messages.count, 0)
+                await progress?(messages.count, 0, .scanning)
             } else {
                 for id in ids {
                     if let message = try await messageMetadata(id: id) {

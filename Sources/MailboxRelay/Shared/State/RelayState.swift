@@ -61,6 +61,8 @@ struct RelayStatus {
     var awaitingApproval = false
     var reconnectEvidence: String?
     var indexingID: String?
+    var validationPassed = false
+    var indexingProgress: [MailboxRole: IndexingProgress] = [:]
     enum Connection {
         case connected, interrupted, removing, disconnected, reconnecting(MailboxRole)
     }
@@ -85,13 +87,32 @@ struct RelayStatus {
                 health = if progress.historyGap != nil { "History gap" }
                 else if rejectedGrant != nil { "Paused" }
                 else if scheduledFailure != nil { "Failed" }
-                else if pause != nil { "Paused" }
+                else if indexingID != nil { "Indexing" }
+                else if pause != nil || !indexingProgress.isEmpty { "Paused" }
                 else if progress.checkpoint != nil { "Ready" }
                 else { "Awaiting first poll" }
         }
         print("Environment: \(RelayBuild.environment)")
         print("Health: \(health)")
         print("Activation: \(blocksSync || awaitingApproval || activation == nil ? "inactive" : "active")")
+        if blocksSync || progress.historyGap != nil || rejectedGrant != nil || awaitingApproval {
+            print("Sync: paused")
+        } else if indexingID != nil {
+            print("Sync: paused during initial indexing")
+        } else if activation == nil, !indexingProgress.isEmpty {
+            print(validationPassed ? "Sync: paused pending approval" : "Sync: paused pending validation and approval")
+        } else {
+            print(activation != nil && pause == nil ? "Sync: active" : "Sync: paused")
+        }
+        if !blocksSync {
+            for role in MailboxRole.allCases {
+                if let scan = indexingProgress[role] {
+                    print(scan.report(for: role))
+                } else if indexingID != nil {
+                    print("\(role.rawValue.capitalized): waiting to scan")
+                }
+            }
+        }
         if let pause { print("Pause: \(pause)") }
         if let rejectedGrant { print("Pause: \(RejectedGrant(role: rejectedGrant).localizedDescription)") }
         if let scheduledFailure { print("Scheduled sync failure: \(scheduledFailure)") }
@@ -282,6 +303,17 @@ struct RelayState {
         )
         if report.activation == nil, try indexingScheduled() {
             report.indexingID = try database.query("SELECT id FROM relay_indexing") { $0.text(0) }.first ?? nil
+        }
+        if report.activation == nil, try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'indexing_progress'", decode: { _ in true }).isEmpty {
+            let scans = try database.query("SELECT role, snapshot, validated FROM indexing_progress") {
+                ($0.text(0), $0.text(1), $0.text(2) == "1")
+            }
+            report.validationPassed = !scans.isEmpty && scans.allSatisfy { $0.2 }
+            for (role, json, _) in scans {
+                if let role, let mailbox = MailboxRole(rawValue: role), let json {
+                    report.indexingProgress[mailbox] = try? JSONDecoder().decode(IndexingProgress.self, from: Data(json.utf8))
+                }
+            }
         }
         if try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'relay_reconnect'", decode: { _ in true }).isEmpty {
             report.awaitingApproval = true
@@ -513,6 +545,7 @@ struct RelayState {
         try database.transaction {
             try prepareDisconnect()
             try finishIndexing()
+            try database.execute("DROP TABLE IF EXISTS indexing_progress")
             if try enrollmentInterrupted() {
                 try database.execute("UPDATE relay_disconnect SET removed = 0, revoked = 0; DROP TABLE relay_enrolling")
             }
@@ -557,12 +590,31 @@ struct RelayState {
     func scheduleIndexing(at historyID: String) throws {
         guard try activation() == nil else { return }
         try beginInitialIndexing(at: historyID)
+        if try !indexingScheduled() { try database.execute("DROP TABLE IF EXISTS indexing_progress") }
         try database.execute("CREATE TABLE IF NOT EXISTS relay_indexing (id TEXT NOT NULL)")
         try database.run("INSERT INTO relay_indexing SELECT ? WHERE NOT EXISTS (SELECT 1 FROM relay_indexing)", [UUID().uuidString])
     }
 
     private func indexingScheduled() throws -> Bool {
         try !database.query("SELECT 1 FROM sqlite_schema WHERE name = 'relay_indexing'") { _ in true }.isEmpty
+    }
+
+    func recordProgress(_ progress: IndexingProgress, role: MailboxRole, id: String) throws {
+        guard try status().indexingID == id else { return }
+        try database.execute("""
+            CREATE TABLE IF NOT EXISTS indexing_progress (
+                role TEXT PRIMARY KEY, snapshot TEXT NOT NULL, validated INTEGER NOT NULL DEFAULT 0
+            )
+            """)
+        let json = try JSONEncoder().encode(progress)
+        try database.run("INSERT OR REPLACE INTO indexing_progress(role, snapshot) VALUES (?, ?)", [role.rawValue, String(decoding: json, as: UTF8.self)])
+    }
+
+    // This flag is only for status. Activation still verifies the supplied evidence.
+    func recordValidationForStatus(passed: Bool) throws {
+        if try !status().indexingProgress.isEmpty {
+            try database.run("UPDATE indexing_progress SET validated = ?", [passed ? "1" : "0"])
+        }
     }
 
     func finishIndexing() throws {
