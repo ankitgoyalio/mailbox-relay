@@ -153,9 +153,39 @@ extension GmailClient {
     }
 
     func inventoryPage(pageToken: String?) async throws -> (messages: [GmailMessageMetadata], nextPageToken: String?) {
+        let page = try await inventoryIDs(pageToken: pageToken, limit: 100)
+        let messages = try await mapGmailReads(page.ids) { id in
+            guard let message = try await messageMetadata(id: id) else {
+                throw RelayFailure("Incomplete Gmail inventory for the \(role.name). Retry the scan.")
+            }
+            return message
+        }
+        return (messages, page.nextPageToken)
+    }
+
+    func currentInventoryIDs() async throws -> Set<String> {
+        var ids = Set<String>()
+        var tokens = Set<String>()
+        var token: String?
+        repeat {
+            let page = try await inventoryIDs(pageToken: token, limit: 500)
+            for id in page.ids {
+                guard !id.isEmpty, ids.insert(id).inserted else {
+                    throw RelayFailure("Invalid or repeated Gmail inventory ID for the \(role.name).")
+                }
+            }
+            token = page.nextPageToken
+            if let token, token.isEmpty || !tokens.insert(token).inserted {
+                throw RelayFailure("Invalid Gmail inventory page token.")
+            }
+        } while token != nil
+        return ids
+    }
+
+    private func inventoryIDs(pageToken: String?, limit: Int) async throws -> (ids: [String], nextPageToken: String?) {
         var query = [
             URLQueryItem(name: "includeSpamTrash", value: "true"),
-            URLQueryItem(name: "maxResults", value: "100"),
+            URLQueryItem(name: "maxResults", value: String(limit)),
             URLQueryItem(name: "fields", value: "messages(id),nextPageToken,resultSizeEstimate")
         ]
         if let pageToken { query.append(URLQueryItem(name: "pageToken", value: pageToken)) }
@@ -165,13 +195,7 @@ extension GmailClient {
         guard page.messages?.isEmpty == false || emptyMailbox else {
             throw RelayFailure("Gmail returned an incomplete inventory page for the \(role.name).")
         }
-        let messages = try await mapGmailReads(page.messages ?? []) { entry in
-            guard let message = try await messageMetadata(id: entry.id) else {
-                throw RelayFailure("Incomplete Gmail inventory for the \(role.name). Retry the scan.")
-            }
-            return message
-        }
-        return (messages, page.nextPageToken)
+        return ((page.messages ?? []).map(\.id), page.nextPageToken)
     }
 
     func exactMatches(for identity: MessageIdentity) async throws -> [GmailMessageMetadata] {

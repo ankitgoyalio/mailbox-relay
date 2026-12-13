@@ -31,6 +31,160 @@ extension CLIIntegrationTests {
         }
         #endif
 
+        private func loseChangedMessage(_ mailbox: ActivationMailbox) {
+            mailbox.currentHistoryID = "110"
+            mailbox.history[HistoryPage("100")] = GmailResponse(200, [
+                "historyId": "110", "history": [["id": "110", "messages": [["id": "p-existing"]]]]
+            ])
+            mailbox.primary["p-existing"] = nil
+            mailbox.primaryPages = [["p-unread"], mailbox.primary.keys.filter { $0 != "p-unread" }]
+        }
+
+        @Test
+        func missingChangeRequiresCompleteListingBeforeRemovingCachedMetadata() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            _ = try mailboxEvidence(relay)
+            loseChangedMessage(mailbox)
+            let plan = relay.scratch.file("plan.json")
+            let report = try ValidationReport.decode(relay.success("validate-mailboxes", plan.path))
+            #expect(report.passed)
+            #expect(report.preview.primaryReadSecondaryUnread == 0)
+            #expect(server.requests.contains { $0.path == messagesPath && $0.query["pageToken"] == ["1"] })
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
+        @Test
+        func missingChangeDiscoversUnreportedTrashDuplicateAcrossRestarts() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            _ = try mailboxEvidence(relay)
+            loseChangedMessage(mailbox)
+            mailbox.primary["extra"] = message("extra", "<forwarded@example.test>", "TRASH")
+            mailbox.primaryPages[1].append("extra")
+            for _ in 0..<2 {
+                let result = try relay.run("validate-mailboxes", relay.scratch.file("plan.json").path)
+                let report = try ValidationReport.decode(result.stdout)
+                #expect(result.status != 0)
+                #expect(report.samples["forwarded"]?.primaryMatches == 2)
+                #expect(!report.passed)
+            }
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
+        @Test(arguments: ["listed", "truncated", "empty", "repeated", "duplicate", "error", "unreadable", "total"])
+        func missingChangeRejectsUnconfirmedAbsenceAndRetriesOriginalHistory(fault: String) throws {
+            let mailbox = ActivationMailbox()
+            var failing = false
+            let server = try FakeGmail { request in
+                if failing, request.token == primaryToken {
+                    if fault == "total", request.path == profilePath {
+                        return GmailResponse(200, ["emailAddress": primaryEmail, "historyId": "110", "messagesTotal": 5])
+                    }
+                    if request.path == messagesPath, request.query["pageToken"] == ["1"] {
+                        switch fault {
+                            case "empty": return GmailResponse(200, [:])
+                            case "error": return GmailResponse(400)
+                            case "repeated": return GmailResponse(200, ["messages": [["id": "x"]], "nextPageToken": "1"])
+                            default: break
+                        }
+                    }
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            _ = try mailboxEvidence(relay)
+            loseChangedMessage(mailbox)
+            let pages = mailbox.primaryPages
+            switch fault {
+                case "listed": mailbox.primaryPages[1].append("p-existing")
+                case "truncated": mailbox.primaryPages = [["p-unread"]]
+                case "duplicate": mailbox.primaryPages[1].append("p-unread")
+                case "unreadable": mailbox.primaryPages[1].append("unknown")
+                default: break
+            }
+            failing = true
+            let plan = relay.scratch.file("plan.json")
+            let result = try relay.run("validate-mailboxes", plan.path)
+            #expect(result.status != 0)
+            #expect(result.stdout.isEmpty)
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+            server.clearRequests()
+            failing = false
+            mailbox.primaryPages = pages
+            _ = try relay.success("validate-mailboxes", plan.path)
+            #expect(server.requests.contains { $0.path == historyPath && $0.query["startHistoryId"] == ["100"] })
+        }
+
+        @Test
+        func missingChangeRechecksHistoryBeforeCommittingAListing() throws {
+            final class RacingMailbox: ActivationMailbox {
+                override func respond(_ request: GmailRequest) -> GmailResponse {
+                    let response = super.respond(request)
+                    if currentHistoryID == "110", request.token == primaryToken,
+                       request.path == messagesPath, request.query["pageToken"] == ["1"] {
+                        currentHistoryID = "120"
+                        primary["extra"] = message("extra", "<forwarded@example.test>", "SPAM")
+                        primaryPages[0].append("extra")
+                        history[HistoryPage("100")] = GmailResponse(200, ["historyId": "120", "history": [
+                            ["id": "110", "messages": [["id": "p-existing"]]],
+                            ["id": "120", "messages": [["id": "extra"]]]
+                        ]])
+                    }
+                    return response
+                }
+            }
+            let mailbox = RacingMailbox()
+            let server = try FakeGmail(mailbox.response(to:))
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            _ = try mailboxEvidence(relay)
+            loseChangedMessage(mailbox)
+            let result = try relay.run("validate-mailboxes", relay.scratch.file("plan.json").path)
+            let report = try ValidationReport.decode(result.stdout)
+            #expect(report.samples["forwarded"]?.outcome == "ambiguous")
+            #expect(!report.passed)
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
+        @Test
+        func missingChangeCannotHideSecondaryDuplicateFromPendingUpdate() throws {
+            let mailbox = ActivationMailbox()
+            let unusual = "<part+tag@example.test>"
+            mailbox.primary["p-existing"] = message("p-existing", unusual)
+            mailbox.secondary["s-read"] = message("s-read", unusual, "UNREAD")
+            var advanced = false
+            let server = try FakeGmail { request in
+                if advanced, request.token == secondaryToken {
+                    if request.path == profilePath {
+                        return GmailResponse(200, ["emailAddress": secondaryEmail, "historyId": "60"])
+                    }
+                    if request.path == historyPath, request.query["startHistoryId"] == ["50"] {
+                        return GmailResponse(200, ["historyId": "60", "history": [
+                            ["id": "60", "messages": [["id": "s-other"]]]
+                        ]])
+                    }
+                }
+                return mailbox.response(to: request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("activate", "--approve", "--fixture-evidence", mailboxEvidence(relay).path)
+            mailbox.history[HistoryPage("100")] = GmailResponse(200, [
+                "historyId": "105", "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]
+            ])
+            advanced = true
+            mailbox.secondary["s-other"] = nil
+            server.clearRequests()
+            try #expect(relay.run("sync").status != 0)
+            try #expect(relay.success("status").contains("Pending updates: 1"))
+            mailbox.secondary["extra"] = message("extra", unusual, "SPAM")
+            mailbox.secondaryPages = [mailbox.secondary.keys.sorted()]
+            mailbox.history[HistoryPage("105")] = GmailResponse(200, ["historyId": "105"])
+            try #expect(relay.success("sync").contains("Skipped updates: 1"))
+            #expect(!server.requests.contains { $0.method == "POST" })
+        }
+
         @Test
         func incompleteChangeRecordCannotConfirmCachedUniqueness() throws {
             let mailbox = ActivationMailbox()

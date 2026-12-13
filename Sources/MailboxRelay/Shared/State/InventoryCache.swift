@@ -44,13 +44,13 @@ struct InventoryCache: Sendable {
             CREATE TABLE IF NOT EXISTS tokens (token TEXT PRIMARY KEY);
             """)
         let key = binding + client.role.rawValue
-        func currentHistory() async throws -> String {
+        func currentProfile() async throws -> GmailProfile {
             let profile: GmailProfile = try await client.get("profile")
             let email = client.role == .primary ? state.primaryEmail : state.secondaryEmail
             guard profile.emailAddress.lowercased() == email, UInt64(profile.historyId) != nil else {
                 throw RelayFailure("Could not verify the \(client.role.name) inventory profile.")
             }
-            return profile.historyId
+            return profile
         }
         func save(_ messages: [GmailMessageMetadata]) throws {
             let encoder = JSONEncoder()
@@ -61,7 +61,7 @@ struct InventoryCache: Sendable {
                 ])
             }
         }
-        var current = try await currentHistory()
+        var current = try await currentProfile().historyId
         var history = current
         let saved = try db.query("SELECT history, token FROM scan WHERE binding = ?", [key]) { ($0.text(0), $0.text(1)) }.first
         var token = saved?.1
@@ -96,7 +96,7 @@ struct InventoryCache: Sendable {
                 }
                 await progress?(try count(db), reused)
             } while token != nil
-            current = try await currentHistory()
+            current = try await currentProfile().historyId
         }
         // The scan anchor predates the first page, even when a different process
         // completed it. Re-read changed metadata, including non-UNREAD labels.
@@ -112,19 +112,48 @@ struct InventoryCache: Sendable {
                   let start = UInt64(history), end > start else {
                 throw RelayFailure("Incomplete history for the \(client.role.name) inventory.")
             }
-            let updated = try await mapGmailReads(changes.refresh) { id in
-                guard let message = try await client.messageMetadata(id: id) else {
+            let fetched = try await mapGmailReads(changes.refresh) { try await client.messageMetadata(id: $0) }
+            var updated = fetched.compactMap { $0 }
+            var removed = changes.deleted
+            if updated.count != changes.refresh.count {
+                let missing = Set(changes.refresh).subtracting(updated.map(\.id))
+                let listed = try await client.currentInventoryIDs()
+                guard listed.isDisjoint(with: missing) else {
                     throw RelayFailure("Incomplete metadata for the \(client.role.name) inventory.")
                 }
-                return message
+                removed.formUnion(missing)
+                let cached = try db.query("SELECT id FROM messages") { $0.text(0) ?? "" }
+                let expected = Set(cached).subtracting(removed).union(updated.map(\.id))
+                let additions = try await mapGmailReads(Array(listed.subtracting(expected))) { id in
+                    guard let message = try await client.messageMetadata(id: id) else {
+                        throw RelayFailure("Incomplete metadata for the \(client.role.name) inventory.")
+                    }
+                    return message
+                }
+                let profile = try await currentProfile()
+                // Pagination can straddle a delivery or deletion. Replay the original
+                // anchor before publishing any part of a moving listing.
+                current = profile.historyId
+                if current != changes.history {
+                    guard let next = UInt64(current), next > end else {
+                        throw RelayFailure("Invalid history for the \(client.role.name) inventory.")
+                    }
+                    continue
+                }
+                guard expected.isSubset(of: listed), listed.isDisjoint(with: changes.deleted),
+                      profile.messagesTotal == nil || profile.messagesTotal == listed.count else {
+                    throw RelayFailure("Incomplete Gmail inventory listing for the \(client.role.name).")
+                }
+                updated.append(contentsOf: additions)
+            } else {
+                current = try await currentProfile().historyId
             }
             try db.transaction {
-                for id in changes.deleted { try db.run("DELETE FROM messages WHERE id = ?", [id]) }
+                for id in removed { try db.run("DELETE FROM messages WHERE id = ?", [id]) }
                 try save(updated)
                 try db.run("UPDATE scan SET history = ?", [changes.history])
             }
             history = changes.history
-            current = try await currentHistory()
         }
         let sql = "SELECT metadata FROM messages" + (identity == nil ? "" : " WHERE identity = ?")
         return try db.query(sql, identity.map { [$0.value] } ?? []) { row in
