@@ -244,6 +244,10 @@ extension LoginDeployment {
             let path = directory.appendingPathComponent("relay.json").path
             let configuration = try RelayConfiguration.load(from: path)
             guard (configuration.fixture != nil) == (fixtureRoot != nil) else { throw unsafe }
+            if indexingOnly {
+                let status = try RelayState.readStatus(configuration: configuration, configPath: path)
+                guard status.indexingID != nil, !status.blocksSync, status.progress.historyGap == nil else { return }
+            }
             try RelayState.withIdleRelay(configuration: configuration, configPath: path) {
                 try verifyJob()
                 let status = try ScheduledSync.status(configuration: configuration, configPath: path)

@@ -54,12 +54,12 @@ extension CLIIntegrationTests {
                 ],
                 primaryPages: [
                     ["p-primary-duplicate", "p-secondary-duplicate", "p-unique"],
-                    ["p-trash-duplicate", "p-spam", "p-excluded-match", "p-unique"]
+                    ["p-trash-duplicate", "p-spam", "p-excluded-match"]
                 ],
                 searches: [
                     "duplicate@example.test": [["s-duplicate"]],
                     "secondary-duplicate@example.test": [["s-live"], ["s-spam-duplicate"]],
-                    "unique@example.test": [["s-case-difference"], ["s-unique", "s-case-difference"]],
+                    "unique@example.test": [["s-case-difference"], ["s-unique"]],
                     "excluded-match@example.test": [["s-trash"]]
                 ]
             )
@@ -79,6 +79,26 @@ extension CLIIntegrationTests {
             let secondarySearches = requests.filter { request in request.authorization == "Bearer \(secondaryToken)"
             }.map { request in (request.query["q"] ?? []) }
             #expect(!secondarySearches.contains(["rfc822msgid:<duplicate@example.test>"]))
+        }
+
+        @Test(arguments: ["primary", "secondary", "search"], ["repeat", "empty"])
+        func incompletePageCannotEstablishUniquePreview(source: String, fault: String) throws {
+            let identity = source == "secondary" ? "<read+copy@example.test>" : "<read@example.test>"
+            func pages(_ id: String, for path: String) -> [[String]] {
+                guard path == source else { return [[id]] }
+                return [[id], fault == "repeat" ? [id] : []]
+            }
+            let mailboxes = Mailboxes(
+                primary: [message("p-read", identity)],
+                secondary: [message("s-unread", identity, "UNREAD")],
+                primaryPages: pages("p-read", for: "primary"),
+                searches: ["read@example.test": pages("s-unread", for: "search")],
+                secondaryPages: pages("s-unread", for: "secondary")
+            )
+            let (result, _) = try preview(mailboxes)
+            #expect(result.status != 0)
+            #expect(result.stdout.isEmpty)
+            #expect(result.stderr.contains(source == "primary" ? "Primary mailbox" : "Secondary mailbox"))
         }
 
         @Test
@@ -142,6 +162,21 @@ extension CLIIntegrationTests {
             }.map { request in request.query }
             #expect(secondaryLists.count == 2)
             #expect(secondaryLists.allSatisfy { query in query["q"] == nil })
+        }
+
+        @Test(arguments: ["<read@example.test>", "<read+copy@example.test>"])
+        func unresolvedSecondaryCandidatePreventsMismatchPreview(identity: String) throws {
+            let mailboxes = Mailboxes(
+                primary: [message("p-read", identity)],
+                secondary: [message("s-unread", identity, "UNREAD")],
+                primaryPages: [["p-read"]],
+                searches: ["read@example.test": [["s-unread"], ["unavailable"]]],
+                secondaryPages: [["s-unread"], ["unavailable"]]
+            )
+            let (result, _) = try preview(mailboxes)
+            #expect(result.status != 0)
+            #expect(result.stdout.isEmpty)
+            #expect(result.stderr.contains("Secondary mailbox"))
         }
 
         @Test

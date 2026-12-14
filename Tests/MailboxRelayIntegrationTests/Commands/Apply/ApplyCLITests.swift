@@ -233,6 +233,39 @@ extension CLIIntegrationTests {
             #expect(mailbox.secondary["s-read"]?.labels == ["STARRED"])
         }
 
+        @Test(arguments: [true, false])
+        func unresolvedSecondaryCandidateDefersPairingUntilNextCompleteLookup(duplicate: Bool) throws {
+            let mailbox = ApplyMailbox()
+            mailbox.searches["existing@example.test"] = [["s-read"], ["unavailable"]]
+            let server = try FakeGmail(mailbox.response(to:))
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("poll")
+            mailbox.history[HistoryPage("100")] = GmailResponse(
+                200, ["historyId": "105", "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]]
+            )
+            let failure = try relay.run("apply")
+            #expect(failure.status != 0)
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+            let pending = try relay.success("status")
+            #expect(pending.contains("Pending updates: 1"))
+            #expect(pending.contains("Waiting for a Secondary copy: 0"))
+
+            mailbox.history[HistoryPage("105")] = GmailResponse(200, ["historyId": "105"])
+            if duplicate {
+                mailbox.secondary["unavailable"] = message("unavailable", "<existing@example.test>", "TRASH")
+            } else {
+                mailbox.searches["existing@example.test"] = [["s-read"]]
+            }
+            let recovered = try relay.success("apply")
+            #expect(recovered.contains("Pending updates: 0"))
+            if duplicate {
+                #expect(recovered.contains("Ambiguous Secondary match: 1"))
+                #expect(server.requests.allSatisfy { $0.method == "GET" })
+            } else {
+                try #expect(gmailWrites(server.requests) == [["removeLabelIds": ["UNREAD"]]])
+            }
+        }
+
         @Test
         func transientLookupFailureDoesNotMarkACounterpartMissing() throws {
             let mailbox = ApplyMailbox()

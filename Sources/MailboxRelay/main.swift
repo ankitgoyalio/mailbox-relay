@@ -15,6 +15,7 @@ let usage = """
            \(RelayBuild.command) --config PATH validate-mailboxes PLAN
            \(RelayBuild.command) --config PATH diagnose-transitions PLAN [--previous-auth PREVIOUS_AUTH]
            \(RelayBuild.command) --config PATH carry-inventory PREVIOUS_AUTH
+           \(RelayBuild.command) --config PATH activate --preview
            \(RelayBuild.command) --config PATH activate --approve [--fixture-evidence REPORT]
            \(RelayBuild.command) --config PATH recover --approve
     """
@@ -49,6 +50,7 @@ private enum CLICommand: String {
                 valid = arguments == ["recover", "--approve"]
 
             case .activate:
+                if arguments == ["activate", "--preview"] { return command }
                 if !arguments.contains("--approve") {
                     throw RelayFailure("Activation requires --approve after reviewing validation evidence.")
                 }
@@ -221,6 +223,10 @@ do {
             try await FixtureApply.run(configuration: configuration, configPath: path)
 
         case .activate:
+            if arguments == ["activate", "--preview"] {
+                try await ActivationReview.preview(configuration: configuration, configPath: path)
+                break
+            }
             try await ScheduledSync.activate(
                 configuration: configuration, configPath: path, fixtureEvidencePath: arguments.count == 4 ? arguments[3] : nil
             )

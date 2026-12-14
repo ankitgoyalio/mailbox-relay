@@ -43,23 +43,22 @@ enum ScheduledSync {
                 )
                 if status.activation == nil {
                     let checkpoint = try state.initialCheckpoint()
-                    let batch: PrimaryHistoryBatch
+                    let snapshot: ActivationReview.Snapshot
                     do {
-                        batch = try await mailboxes.primary.primaryHistory(after: checkpoint)
-                        guard let end = UInt64(batch.checkpoint), let observed = UInt64(mailboxes.primaryProfile.historyId),
-                              end >= observed else { throw RelayFailure("Incomplete Primary history during activation.") }
+                        snapshot = try await ActivationReview.snapshot(mailboxes, checkpoint: checkpoint)
                     } catch is GmailHistoryExpired {
                         try state.latchHistoryGap(expiredCheckpoint: checkpoint)
                         throw RelayFailure(GapRecovery.guidance)
                     }
-                    let secondary = try await mailboxes.secondary.mailboxInventory()
-                    let fresh = try await FreshCheckpoint(historyID: checkpoint, inventory: mailboxes.primary.mailboxInventory())
-                    try await ActivationReview.confirm(primary: fresh.inventory, secondary: secondary, batch: batch)
+                    try await ActivationReview.confirm(snapshot)
+                    let fresh = FreshCheckpoint(historyID: checkpoint, inventory: snapshot.primary)
                     try liveApproval?.requireUnchanged()
                     try state.activate(from: fresh, approval: fingerprint)
                 } else {
+                    // Validation after an upgrade can uncover duplicates absent from the old sync index.
+                    let inventory = try await mailboxes.primary.mailboxInventory()
                     try liveApproval?.requireUnchanged()
-                    try state.renewApproval(fingerprint)
+                    try state.renewApproval(fingerprint, inventory: inventory)
                 }
             } else {
                 try liveApproval?.requireCredentials()

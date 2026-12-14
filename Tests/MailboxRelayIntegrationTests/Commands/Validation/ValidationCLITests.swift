@@ -90,6 +90,7 @@ extension CLIIntegrationTests {
                     return GmailResponse(200, ["emailAddress": primaryEmail, "historyId": "100", "messagesTotal": 3])
                 }
                 guard request.path == messagesPath else { return nil }
+                if request.query["labelIds"] != nil { return GmailResponse(200, ["resultSizeEstimate": 0]) }
                 let role = request.token == primaryToken ? "primary" : "secondary"
                 if request.query["pageToken"] == nil {
                     return GmailResponse(200, ["messages": [["id": role + "-forwarded"]], "nextPageToken": "more"])

@@ -7,6 +7,54 @@ import Testing
 
 extension CLIIntegrationTests {
     struct EnrollmentCLITests {
+        @Test
+        func repeatingSetupReportsCurrentSyncStateWithoutReplacingCredentialsOrRestartingIndexing() throws {
+            let mailbox = ActivationMailbox()
+            let server = try FakeGmail { request in
+                if request.path.hasPrefix("/gmail/") { return mailbox.response(to: request) }
+                return consent(request)
+            }
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("setup")
+            func check(_ expected: String) throws {
+                let before = try relay.success("status")
+                server.clearRequests()
+                let output = try relay.success("setup")
+                #expect(output.contains(expected))
+                #expect(!output.contains("Writes remain paused"))
+                #expect(!output.contains("will index both mailboxes"))
+                #expect(!output.contains("p-existing"))
+                #expect(server.requests.map(\.path) == [profilePath, profilePath])
+                try #expect(relay.success("status") == before)
+            }
+            try check("Sync: paused during initial indexing")
+            try relay.success("sync")
+            try check("Sync: paused pending validation and approval")
+            let plan = relay.scratch.file("plan.json")
+            try writeValidationPlan(to: plan, start: "90", identities: [
+                "forwarded": "forwarded", "directWithoutFilter": "directWithoutFilter", "directWithFilter": "directWithFilter"
+            ])
+            let evidence = relay.scratch.file("evidence.json")
+            try Data(relay.success("validate-mailboxes", plan.path).utf8).write(to: evidence)
+            try check("Sync: paused pending approval")
+            try relay.success("activate", "--approve", "--fixture-evidence", evidence.path)
+            mailbox.searches["existing@example.test"] = nil
+            mailbox.history[HistoryPage("100")] = GmailResponse(200, [
+                "historyId": "105", "history": [["id": "105", "labelsRemoved": [label("p-existing", "UNREAD")]]]
+            ])
+            try #require(relay.success("sync").contains("Pending updates: 1"))
+            try check("Sync: active")
+            var replacement = RelayConfiguration(server.baseURL)
+            replacement.fixture?["primary"] = ["accessToken": "renewed", "scopes": [scopePrefix + "gmail.metadata"]]
+            try replacement.write(to: relay.config)
+            try check("renew activation approval")
+            try #expect(relay.success("status").contains("Activation: inactive"))
+            try RelayConfiguration(server.baseURL).write(to: relay.config)
+            mailbox.history[HistoryPage("105")] = GmailResponse(404)
+            try #require(relay.run("sync").status != 0)
+            try check("recovery-report")
+        }
+
         @Test(arguments: ["", "Primary@example.test\n"])
         func setupRequiresTwoDistinctAddressesBeforeConsent(secondary: String) throws {
             let root = try ScratchDirectory()

@@ -57,7 +57,8 @@ enum OAuthEnrollment {
             throw requirement
         }
         _ = try LoginDeployment.capture(configuration: configuration, configPath: path)
-        _ = try RelayState.readStatus(configuration: configuration, configPath: path)
+        let status = try RelayState.readStatus(configuration: configuration, configPath: path)
+        if setup, try await verifyExistingSetup(status, configuration: configuration, configPath: path) { return }
         if roles == nil, (try? GmailAccess.enrolledCredentialFingerprint()) != nil {
             let verified = try await GmailAccess.verify(configuration: configuration)
             print("Both login Keychain grants verified.")
@@ -65,8 +66,7 @@ enum OAuthEnrollment {
                 try await RelayState.withExclusiveAccess(configuration: configuration, configPath: path) { state in
                     try state.scheduleIndexing(at: verified.primaryProfile.historyId)
                 }
-                print(backgroundNotice)
-                print(nextSteps)
+                try reportSetup(configuration: configuration, configPath: path)
             }
             return
         }
@@ -88,8 +88,11 @@ enum OAuthEnrollment {
         }
         _ = try await GmailAccess.verify(configuration: configuration)
         print("Both login Keychain grants verified.")
-        if setup { print(backgroundNotice) }
-        print(nextSteps)
+        if setup {
+            try reportSetup(configuration: configuration, configPath: path)
+        } else {
+            print(nextSteps)
+        }
     }
 
     static let grantNotice = RelayBuild.allowsTemporaryGrants
@@ -103,6 +106,45 @@ enum OAuthEnrollment {
     private static let backgroundNotice = "You can close this terminal. The login service will index both mailboxes in the background."
     private static let nextSteps = "Writes remain paused until scheduled authentication, live pairing validation and explicit activation approval."
 
+    private static func reportSetup(configuration: RelayConfiguration, configPath: String) throws {
+        let status = try ScheduledSync.status(configuration: configuration, configPath: configPath)
+        if status.indexingID != nil, status.progress.historyGap == nil, !status.blocksSync {
+            print(backgroundNotice)
+            print(nextSteps)
+        } else {
+            printSetupStatus(status)
+        }
+    }
+
+    private static func verifyExistingSetup(
+        _ previous: RelayStatus, configuration: RelayConfiguration, configPath: String
+    ) async throws -> Bool {
+        guard !previous.blocksSync,
+              previous.activation != nil || previous.indexingID != nil || !previous.indexingProgress.isEmpty ||
+              previous.awaitingApproval || previous.progress.historyGap != nil else { return false }
+        _ = try await GmailAccess.verify(configuration: configuration)
+        // Verification may take long enough for the login service to finish indexing.
+        print("Both Gmail accounts verified. Mailbox Relay is already configured.")
+        try printSetupStatus(ScheduledSync.status(configuration: configuration, configPath: configPath))
+        return true
+    }
+
+    private static func printSetupStatus(_ status: RelayStatus) {
+        print(status.syncDescription)
+        if status.progress.historyGap != nil {
+            print(GapRecovery.guidance)
+        } else if let role = status.rejectedGrant {
+            print(RejectedGrant(role: role).localizedDescription)
+        } else if status.indexingID != nil {
+            print("You can close this terminal. Check progress with \(RelayBuild.command) status.")
+        } else if let pause = status.pause, status.activation != nil || status.awaitingApproval || status.blocksSync {
+            print(pause)
+            if status.activation != nil, !status.awaitingApproval, !status.blocksSync {
+                print("Repeat scheduled authentication and mailbox validation, then renew activation approval.")
+            }
+        }
+    }
+
     #if DEBUG && !MBRELAY_CONFIGURED
     // Never use installed clients, the login Keychain or a real browser in fixture mode.
     static func runFixture(configuration: RelayConfiguration, configPath: String, roles: [MailboxRole]? = nil) async throws {
@@ -110,7 +152,8 @@ enum OAuthEnrollment {
             throw RelayFailure("Setup with --config requires a loopback fixture.")
         }
         print(grantNotice)
-        if roles != nil { _ = try RelayState.readStatus(configuration: configuration, configPath: configPath) }
+        let status = try RelayState.readStatus(configuration: configuration, configPath: configPath)
+        if roles == nil, try await verifyExistingSetup(status, configuration: configuration, configPath: configPath) { return }
         let client = DesktopOAuthClient(projectID: "fixture", clientID: "fixture-client", clientSecret: "fixture-secret")
         let (grants, checkpoint) = try await collectGrants(client, configuration: configuration, callbackPort: 0, roles: roles ?? MailboxRole.allCases)
         let session = GmailAccess.makeSession()
@@ -125,8 +168,11 @@ enum OAuthEnrollment {
                 throw saveFailure
             }
         }
-        if roles == nil { print(backgroundNotice) }
-        print(nextSteps)
+        if roles == nil {
+            try reportSetup(configuration: configuration, configPath: configPath)
+        } else {
+            print(nextSteps)
+        }
     }
     #endif
 
