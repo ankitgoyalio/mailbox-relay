@@ -84,6 +84,15 @@ struct RelayStatus {
         return true
     }
 
+    var syncDescription: String {
+        if blocksSync || progress.historyGap != nil || rejectedGrant != nil || awaitingApproval { return "Sync: paused" }
+        if indexingID != nil { return "Sync: paused during initial indexing" }
+        if activation == nil, !indexingProgress.isEmpty {
+            return validationPassed ? "Sync: paused pending approval" : "Sync: paused pending validation and approval"
+        }
+        return activation != nil && pause == nil ? "Sync: active" : "Sync: paused"
+    }
+
     func printReport(showAge: Bool = false) {
         let health: String
         switch connection {
@@ -106,16 +115,8 @@ struct RelayStatus {
         }
         print("Environment: \(RelayBuild.environment)")
         print("Health: \(health)")
-        print("Activation: \(blocksSync || awaitingApproval || activation == nil ? "inactive" : "active")")
-        if blocksSync || progress.historyGap != nil || rejectedGrant != nil || awaitingApproval {
-            print("Sync: paused")
-        } else if indexingID != nil {
-            print("Sync: paused during initial indexing")
-        } else if activation == nil, !indexingProgress.isEmpty {
-            print(validationPassed ? "Sync: paused pending approval" : "Sync: paused pending validation and approval")
-        } else {
-            print(activation != nil && pause == nil ? "Sync: active" : "Sync: paused")
-        }
+        print("Activation: \(blocksSync || awaitingApproval || activation == nil || pause != nil ? "inactive" : "active")")
+        print(syncDescription)
         if !blocksSync {
             for role in MailboxRole.allCases {
                 if let scan = indexingProgress[role] {
@@ -586,7 +587,7 @@ struct RelayState {
             }
             try clearRejectedGrant()
             // A renewed approval must reuse the existing index and checkpoint.
-            if try activation() != nil { try renewApproval("disconnected") }
+            if try activation() != nil { try setApproval("disconnected") }
         }
     }
 
@@ -610,9 +611,17 @@ struct RelayState {
         return try database.query("SELECT approval FROM relay_activation WHERE singleton = 1") { $0.text(0) }.first ?? nil
     }
 
-    func renewApproval(_ fingerprint: String) throws {
-        // Resume from the existing checkpoint so history accumulated during the pause is replayed.
+    private func setApproval(_ fingerprint: String) throws {
         try database.run("UPDATE relay_activation SET approval = ? WHERE singleton = 1", [fingerprint])
+    }
+
+    func renewApproval(_ fingerprint: String, inventory: [GmailMessageMetadata]) throws {
+        // Preserve the checkpoint and queue so history accumulated during the pause is replayed.
+        try database.transaction {
+            // Pending updates reference these rows. Replay deletions from history after renewal.
+            for message in inventory { try primaryIndex.upsert(message) }
+            try setApproval(fingerprint)
+        }
     }
 
     // Inventory refreshes and diagnostic polls must never move the start of setup replay.

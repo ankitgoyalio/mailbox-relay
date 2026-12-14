@@ -128,21 +128,26 @@ private struct GmailMessagePage: Decodable {
 
 extension GmailClient {
     func messageMetadata(id: String) async throws -> GmailMessageMetadata? {
-        guard !id.contains("/") else { throw RelayFailure("Invalid Gmail message identifier.") }
         do {
-            let message: GmailMessageMetadata = try await get("messages/\(id)", query: [
-                URLQueryItem(name: "format", value: "METADATA"),
-                URLQueryItem(name: "metadataHeaders", value: "Message-ID"),
-                URLQueryItem(name: "fields", value: "id,labelIds,payload(headers(name,value))")
-            ])
-            guard message.id == id else {
-                throw RelayFailure("Gmail returned metadata for an unexpected message in the \(role.name).")
-            }
-            return message
+            return try await requiredMetadata(id: id)
         } catch let error as GmailHTTPError where error.statusCode == 404 {
-            // A message may disappear after the inventory or search lists it.
             return nil
         }
+    }
+
+    // A listed candidate with unavailable metadata could be a duplicate.
+    // Only callers that can account for a missing message should use the optional lookup.
+    func requiredMetadata(id: String) async throws -> GmailMessageMetadata {
+        guard !id.isEmpty, !id.contains("/") else { throw RelayFailure("Invalid Gmail message identifier.") }
+        let message: GmailMessageMetadata = try await get("messages/\(id)", query: [
+            URLQueryItem(name: "format", value: "METADATA"),
+            URLQueryItem(name: "metadataHeaders", value: "Message-ID"),
+            URLQueryItem(name: "fields", value: "id,labelIds,payload(headers(name,value))")
+        ])
+        guard message.id == id else {
+            throw RelayFailure("Gmail returned metadata for an unexpected message in the \(role.name).")
+        }
+        return message
     }
 
     func mailboxInventory(progress: InventoryProgress? = nil) async throws -> [GmailMessageMetadata] {
@@ -184,18 +189,22 @@ extension GmailClient {
         return ids
     }
 
-    private func inventoryIDs(pageToken: String?, limit: Int, label: String? = nil) async throws -> (ids: [String], nextPageToken: String?) {
+    private func inventoryIDs(
+        pageToken: String?, limit: Int, label: String? = nil, search: String? = nil
+    ) async throws -> (ids: [String], nextPageToken: String?) {
         var query = [
             URLQueryItem(name: "includeSpamTrash", value: "true"),
             URLQueryItem(name: "maxResults", value: String(limit)),
+            // Gmail can return HTTP 204 if a zero-match page has no requested fields.
             URLQueryItem(name: "fields", value: "messages(id),nextPageToken,resultSizeEstimate")
         ]
         if let label { query.append(URLQueryItem(name: "labelIds", value: label)) }
+        if let search { query.append(URLQueryItem(name: "q", value: search)) }
         if let pageToken { query.append(URLQueryItem(name: "pageToken", value: pageToken)) }
         let page: GmailMessagePage = try await get("messages", query: query)
-        let emptyMailbox = pageToken == nil && page.nextPageToken == nil
+        let emptyResult = pageToken == nil && page.nextPageToken == nil
             && (page.resultSizeEstimate == 0 || (page.messages != nil && page.resultSizeEstimate == nil))
-        guard page.messages?.isEmpty == false || emptyMailbox else {
+        guard page.messages?.isEmpty == false || emptyResult else {
             throw RelayFailure("Gmail returned an incomplete inventory page for the \(role.name).")
         }
         return ((page.messages ?? []).map(\.id), page.nextPageToken)
@@ -218,39 +227,27 @@ extension GmailClient {
     private func metadataForListedMessages(
         search: String? = nil, concurrent: Bool = false, progress: InventoryProgress? = nil
     ) async throws -> [GmailMessageMetadata] {
-        var query = [
-            URLQueryItem(name: "includeSpamTrash", value: "true"),
-            URLQueryItem(name: "maxResults", value: "500"),
-            // Gmail can return HTTP 204 if a zero-match page has no requested fields.
-            URLQueryItem(name: "fields", value: "messages(id),nextPageToken,resultSizeEstimate")
-        ]
-        if let search {
-            query.append(URLQueryItem(name: "q", value: search))
-        }
-
         var messages: [GmailMessageMetadata] = []
         var seenIDs: Set<String> = []
         var seenPageTokens: Set<String> = []
         var nextPageToken: String?
         repeat {
-            var pageQuery = query
-            if let nextPageToken {
-                guard seenPageTokens.insert(nextPageToken).inserted else {
-                    throw RelayFailure("Gmail repeated a message list page token for the \(role.name).")
-                }
-                pageQuery.append(URLQueryItem(name: "pageToken", value: nextPageToken))
+            let page = try await inventoryIDs(pageToken: nextPageToken, limit: 500, search: search)
+            if let token = page.nextPageToken, token.isEmpty || !seenPageTokens.insert(token).inserted {
+                throw RelayFailure("Invalid Gmail inventory page token.")
             }
-            let page: GmailMessagePage = try await get("messages", query: pageQuery)
-            let ids = (page.messages ?? []).map(\.id).filter { seenIDs.insert($0).inserted }
+            for id in page.ids {
+                guard !id.isEmpty, seenIDs.insert(id).inserted else {
+                    throw RelayFailure("Invalid or repeated Gmail inventory ID for the \(role.name).")
+                }
+            }
             if concurrent {
-                let fetched = try await mapGmailReads(ids) { try await messageMetadata(id: $0) }
-                messages.append(contentsOf: fetched.compactMap { $0 })
+                let fetched = try await mapGmailReads(page.ids) { try await requiredMetadata(id: $0) }
+                messages.append(contentsOf: fetched)
                 await progress?(messages.count, 0, .scanning)
             } else {
-                for id in ids {
-                    if let message = try await messageMetadata(id: id) {
-                        messages.append(message)
-                    }
+                for id in page.ids {
+                    messages.append(try await requiredMetadata(id: id))
                 }
             }
             nextPageToken = page.nextPageToken

@@ -44,13 +44,18 @@ enum HistoryIntake {
 
         var deliveredIDs: Set<String> = []
         for change in batch.changes {
-            if case .delivered(let id) = change {
-                deliveredIDs.insert(id)
+            switch change {
+                case .delivered(let id): deliveredIDs.insert(id)
+
+                case .deleted(let id): deliveredIDs.remove(id)
+
+                case .readStatus: break
             }
         }
         var deliveries: [String: GmailMessageMetadata] = [:]
         for id in deliveredIDs.sorted() {
-            deliveries[id] = try await mailboxes.primary.messageMetadata(id: id)
+            // A 404 alone cannot prove a newly delivered duplicate is gone.
+            deliveries[id] = try await mailboxes.primary.requiredMetadata(id: id)
         }
         try state.commit(batch, deliveries: deliveries, at: date ?? Date(), markRunSuccessful: markRunSuccessful)
         return mailboxes

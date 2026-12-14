@@ -36,6 +36,9 @@ run `mbrelay setup` in the signed-in desktop account’s terminal. For developme
 use `mbrelay-dev setup`. On first use, enter the two distinct mailbox addresses.
 Setup creates the private configuration and registers the Homebrew service.
 Retry setup after a failed start. Existing configurations keep their addresses.
+On a configured installation, setup verifies both grants and reports the
+current sync state. Rerunning it leaves an active relay running and preserves
+the checkpoint, pending updates and completed validation.
 Use `mbrelay status` or `mbrelay-dev status` to check the selected installation.
 
 The system browser opens first for the Primary mailbox and then for the
@@ -373,6 +376,15 @@ chmod 600 "$relay_dir/sync-approval.json"
 $relay --config "$config" activate --approve
 $relay --config "$config" status
 ```
+
+To inspect the counts without granting approval, run
+`$relay --config "$config" activate --preview`. This refreshes local inventories
+and reads Gmail without changing messages, sync approval or the queue.
+It uses the initial checkpoint before first activation. On an existing
+installation it uses the saved sync checkpoint and includes pending work.
+If either mailbox changes during preparation, the relay retries the review.
+If changes continue, retry later. Changes after the snapshot can affect the
+next sync.
 
 At first activation, review both mailbox totals, unique pairs, pending updates,
 ambiguous matches and pre-existing mismatches. Type `yes` to enable sync.

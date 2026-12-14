@@ -128,15 +128,19 @@ struct InventoryCache: Sendable {
             CREATE TABLE IF NOT EXISTS tokens (token TEXT PRIMARY KEY);
             """)
         let key = binding + client.role.rawValue
+        // A final page is resumable but cannot serve lookups until reconciliation succeeds.
+        let pendingKey = key + ".pending"
         // A final validation refresh already measures the entire nested load.
         let phaseLog = client.indexingAttempts == nil ? log : nil
         var metrics = IndexingMetrics()
         var client = client
         if phaseLog != nil { client.indexingAttempts = metrics.attempts }
         defer { metrics.write(to: phaseLog, role: client.role) }
-        var current = try await currentProfile(client).historyId
-        var history = current
-        let saved = try db.query("SELECT history, token FROM scan WHERE binding = ?", [key]) { ($0.text(0), $0.text(1)) }.first
+        var profile = try await currentProfile(client)
+        var history = profile.historyId
+        let saved = try db.query("SELECT history, token, binding FROM scan WHERE binding IN (?, ?)", [key, pendingKey]) {
+            ($0.text(0), $0.text(1), $0.text(2))
+        }.first
         var token = saved?.1
         if let anchor = saved?.0 {
             history = anchor
@@ -149,6 +153,8 @@ struct InventoryCache: Sendable {
         metrics.indexed = reused
         let needsScan = token != nil || saved == nil
         if needsScan {
+            // A resumed listing must also be disjoint from every page saved by earlier workers.
+            var listed = Set(try db.query("SELECT id FROM messages") { $0.text(0) ?? "" })
             await progress?(reused, reused, .scanning)
             repeat {
                 let page: (messages: [GmailMessageMetadata], nextPageToken: String?)
@@ -158,6 +164,12 @@ struct InventoryCache: Sendable {
                     try db.execute("DELETE FROM scan")
                     error.willRebuildInventory = true
                     throw error
+                }
+                for message in page.messages {
+                    guard !message.id.isEmpty, listed.insert(message.id).inserted else {
+                        try db.execute("DELETE FROM scan")
+                        throw RelayFailure("Invalid or repeated Gmail inventory ID for the \(client.role.name). Retry the scan.")
+                    }
                 }
                 token = page.nextPageToken
                 if let token, try token.isEmpty || (db.query("SELECT 1 FROM tokens WHERE token = ?", [token]) { _ in true }).first != nil {
@@ -170,7 +182,7 @@ struct InventoryCache: Sendable {
                     }
                     try save(page.messages, to: db)
                     try db.execute("DELETE FROM scan")
-                    try db.run("INSERT INTO scan VALUES (?, ?, ?)", [key, history, token])
+                    try db.run("INSERT INTO scan VALUES (?, ?, ?)", [pendingKey, history, token])
                 }
                 metrics.indexed = try count(db)
                 if token != nil { await progress?(metrics.indexed, reused, .scanning) }
@@ -182,9 +194,19 @@ struct InventoryCache: Sendable {
         metrics = IndexingMetrics(phase: "refresh")
         if phaseLog != nil { client.indexingAttempts = metrics.attempts }
         if needsScan {
-            current = try await currentProfile(client).historyId
+            profile = try await currentProfile(client)
         }
-        try await refresh(client, db: db, anchor: history, observed: current)
+        try await refresh(client, db: db, anchor: history, observed: profile.historyId)
+        if needsScan || saved?.2 == pendingKey {
+            if history != profile.historyId { profile = try await currentProfile(client) }
+            guard try db.query("SELECT history FROM scan", decode: { $0.text(0) }) == [profile.historyId] else {
+                throw RelayFailure("Gmail changed during inventory reconciliation. Retry later.")
+            }
+            if profile.messagesTotal != nil {
+                try await verifyTotals(client, profile: profile, db: db, schema: "main", initialScan: true)
+            }
+            try db.run("UPDATE scan SET binding = ?", [key])
+        }
         let sql = "SELECT metadata, id FROM messages" + (identity == nil ? "" : " WHERE identity = ?")
         let messages = try db.query(sql, identity.map { [$0.value] } ?? []) { row in
             try decode(row.text(0), id: row.text(1))
@@ -291,10 +313,10 @@ struct InventoryCache: Sendable {
 
     private func verifyTotals(
         _ client: GmailClient, profile: GmailProfile, db: SQLiteDatabase, schema: String,
-        removing removed: Set<String> = [], replacing updated: [GmailMessageMetadata] = []
+        removing removed: Set<String> = [], replacing updated: [GmailMessageMetadata] = [], initialScan: Bool = false
     ) async throws {
         let failure = RelayFailure("Could not confirm a complete \(client.role.name) inventory. Retry later.")
-        guard let total = profile.messagesTotal, total > 0 else { throw failure }
+        guard let total = profile.messagesTotal, total > 0 || (initialScan && total == 0) else { throw failure }
         let replaced = removed.union(updated.map(\.id))
         let cached = try db.query("SELECT id, metadata FROM \(schema).messages") { row -> GmailMessageMetadata? in
             guard let id = row.text(0), !id.isEmpty, let json = row.text(1) else { throw failure }
@@ -305,14 +327,18 @@ struct InventoryCache: Sendable {
         // A profile may omit Spam and Trash. Even an exact count can mask
         // an omitted duplicate, so corroborate both label sets independently.
         var excluded = Set<String>()
+        var labelsMatch = true
         for label in ["SPAM", "TRASH"] {
             let expected = Set(messages.filter { $0.labelIds?.contains(label) == true }.map(\.id))
-            guard try await client.currentInventoryIDs(label: label) == expected else { throw failure }
+            if try await client.currentInventoryIDs(label: label) != expected { labelsMatch = false }
             excluded.formUnion(expected)
         }
-        guard total == messages.count || total == messages.count - excluded.count else { throw failure }
         let after = try await currentProfile(client)
         guard after.historyId == profile.historyId, after.messagesTotal == total else { throw failure }
+        guard labelsMatch, total == messages.count || total == messages.count - excluded.count else {
+            if initialScan { try db.execute("DELETE FROM scan") }
+            throw failure
+        }
     }
 
     private func count(_ db: SQLiteDatabase) throws -> Int {
