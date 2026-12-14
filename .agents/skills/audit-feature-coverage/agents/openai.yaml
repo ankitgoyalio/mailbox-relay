@@ -1,0 +1,3 @@
+interface:
+  display_name: "Audit Feature Coverage"
+  short_description: "Find missing or inconsistent behavior across feature paths"

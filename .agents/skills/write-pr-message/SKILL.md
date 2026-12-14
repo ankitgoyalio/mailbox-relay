@@ -1,6 +1,7 @@
 ---
 name: write-pr-message
 description: Open a pull request or edit its title or description on request.
+license: MIT
 ---
 
 # Open or edit a pull request

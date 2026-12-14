@@ -1,6 +1,7 @@
 ---
 name: write-git-message
 description: Commit Git changes on request.
+license: MIT
 ---
 
 # Commit one logical change

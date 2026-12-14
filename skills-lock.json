@@ -1,5 +1,12 @@
 {
   "skills": {
+    "audit-feature-coverage": {
+      "commit": "1cc4c8f59510e28445ea4e954742859441812caf",
+      "computedHash": "22140a1fb76df4282512607fd8f36f0e8412cd6bad2184b866178b9ee7e6fd5f",
+      "skillPath": "skills/audit/audit-feature-coverage/SKILL.md",
+      "source": "ankitgoyalio/skills",
+      "sourceType": "github"
+    },
     "code-review": {
       "commit": "4536c43243015826ff5a107fa6379f3f2419ae6c",
       "computedHash": "0754aabfc90c431bd4c6136283c4f950deaec881673747d2e4ea01c5d6081e39",
@@ -92,15 +99,15 @@
       "sourceType": "github"
     },
     "write-git-message": {
-      "commit": "77a7f1a7da18c680e91373271c7c8a71bfeea31f",
-      "computedHash": "c620eed57d437f9678fce119b5e4e8ce49a9913d614e56a3e3cca175978cf530",
+      "commit": "1cc4c8f59510e28445ea4e954742859441812caf",
+      "computedHash": "739d7120fe6ddcf5867db7428c6cce295a9bfd23821095f874089fa984edb7bc",
       "skillPath": "skills/write/write-git-message/SKILL.md",
       "source": "ankitgoyalio/skills",
       "sourceType": "github"
     },
     "write-pr-message": {
-      "commit": "77a7f1a7da18c680e91373271c7c8a71bfeea31f",
-      "computedHash": "b076f3f382e8dda6eae7b1a80b77ca9b30ca946fe2e4cc7715398ae683846f92",
+      "commit": "1cc4c8f59510e28445ea4e954742859441812caf",
+      "computedHash": "60abdcdf3379c72f371168b559652614209f2400c2c28423f7ee12ff11e738b3",
       "skillPath": "skills/write/write-pr-message/SKILL.md",
       "source": "ankitgoyalio/skills",
       "sourceType": "github"
