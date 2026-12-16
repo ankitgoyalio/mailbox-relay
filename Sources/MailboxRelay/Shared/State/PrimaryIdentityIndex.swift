@@ -44,6 +44,10 @@ struct PrimaryIdentityIndex {
         try database.run("DELETE FROM primary_identities WHERE gmail_id = ?", [gmailID])
     }
 
+    func allGmailIDs() throws -> Set<String> {
+        try Set(database.query("SELECT gmail_id FROM primary_identities") { $0.text(0) ?? "" })
+    }
+
     func contains(gmailID: String) throws -> Bool {
         try !database.query("SELECT 1 FROM primary_identities WHERE gmail_id = ?", [gmailID]) { _ in true }.isEmpty
     }
