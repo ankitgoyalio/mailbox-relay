@@ -5,6 +5,54 @@ import Testing
 
 extension CLIIntegrationTests {
     struct HistoryCLITests {
+        @Test(arguments: ["absent", "listed", "moving", "incomplete", "trash", "extra"])
+        func missingDeliveryRequiresStableCompleteInventory(scenario: String) throws {
+            final class VanishedDelivery: HistoryMailbox {
+                var fault = ""
+                override func respond(_ request: GmailRequest) -> GmailResponse {
+                    if request.path == profilePath, request.token == primaryToken {
+                        let total = fault == "incomplete" ? 3 : 1
+                        return GmailResponse(200, ["emailAddress": primaryEmail, "historyId": currentHistoryID, "messagesTotal": total])
+                    }
+                    if request.path == messagesPath, let label = request.query["labelIds"]?.first {
+                        if fault == "moving" { currentHistoryID = "106" }
+                        let ids = label == "TRASH" ? [fault == "trash" ? "gone" : "new"] : []
+                        return GmailResponse(200, ["messages": ids.map { ["id": $0] }])
+                    }
+                    return super.respond(request)
+                }
+            }
+            let mailbox = VanishedDelivery()
+            let server = try FakeGmail(mailbox.response(to:))
+            let relay = try RelayCLI(RelayConfiguration(server.baseURL))
+            try relay.success("poll")
+            let original = try relay.success("status")
+            mailbox.fault = scenario
+            mailbox.currentHistoryID = "105"
+            mailbox.primary["new"] = message("new", "<new@example.test>", "TRASH")
+            mailbox.primaryPages = [["p-existing"], ["new"]]
+            if scenario == "listed" { mailbox.primaryPages[1].append("gone") }
+            if scenario == "extra" { mailbox.primaryPages[1].append("unknown") }
+            mailbox.history[HistoryPage("100")] = GmailResponse(200, [
+                "historyId": "105", "history": [
+                    ["id": "101", "messagesAdded": [["message": ["id": "gone"]], ["message": ["id": "new"]]]],
+                    ["id": "105", "labelsRemoved": [label("p-existing", "UNREAD"), label("gone", "UNREAD")]]
+                ]
+            ])
+            if scenario != "absent" {
+                try #expect(relay.run("poll").status != 0)
+                try #expect(relay.success("status") == original)
+                mailbox.fault = ""
+                mailbox.currentHistoryID = "105"
+                mailbox.primaryPages = [["p-existing"], ["new"]]
+            }
+            let result = try relay.success("poll")
+            #expect(result.contains("Checkpoint: 105"))
+            #expect(result.contains("Pending updates: 1"))
+            #expect(result.contains("p-existing\tread"))
+            #expect(server.requests.allSatisfy { $0.method == "GET" })
+        }
+
         @Test
         func firstPollRecordsCheckpointBeforeInventoryWithoutQueuingSnapshot() throws {
             final class ConcurrentDelivery: HistoryMailbox {
